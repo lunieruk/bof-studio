@@ -16,7 +16,7 @@ function addSecurityHeaders(response) {
     // and other muapi subdomains that the renderer fetches directly.
     response.headers.set(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' https://muapi.ai https://*.muapi.ai; font-src 'self' data:;"
+        "default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self'; font-src 'self' data:;"
     );
     return response;
 }
@@ -24,22 +24,16 @@ function addSecurityHeaders(response) {
 export function middleware(request) {
     const url = request.nextUrl;
 
-    // Catch requests to /api/workflow, /api/app, and /api/v1
-    const isMuApi = url.pathname.startsWith('/api/workflow') ||
-                    url.pathname.startsWith('/api/app') ||
-                    url.pathname.startsWith('/api/v1');
-
-    if (isMuApi) {
-        // Exclude paths that have their own dedicated route handlers with custom logic
-        const isHandledByRoute = url.pathname.startsWith('/api/v1/creative-agent') ||
-                                url.pathname.startsWith('/api/v1/get_upload_url') ||
-                                url.pathname.startsWith('/api/v1/upload-binary');
-
-        if (url.pathname.startsWith('/api/v1') && !isHandledByRoute) {
-            const targetUrl = new URL(url.pathname + url.search, 'https://api.muapi.ai');
-            const rewriteResponse = NextResponse.rewrite(targetUrl);
-            return addSecurityHeaders(rewriteResponse);
-        }
+    // BOF Studio: never forward anything to Muapi. Model calls go through
+    // app/api/api/v1 (VidLab + kie) and finished files through /api/media;
+    // every Muapi-only service (agents, workflows, apps, creative agent,
+    // Muapi uploads) is switched off here.
+    const MUAPI_ONLY = ['/api/workflow', '/api/app', '/api/v1', '/api/agents', '/api/upload-binary'];
+    if (MUAPI_ONLY.some((prefix) => url.pathname === prefix || url.pathname.startsWith(prefix + '/'))) {
+        return addSecurityHeaders(NextResponse.json(
+            { detail: 'Not available in BOF Studio (this was a Muapi-only service).' },
+            { status: 404 }
+        ));
     }
 
     // Plain response header carrying the locale derived from the URL path

@@ -36,3 +36,7 @@ out/
 .env
 .env.*
 !.env.example
+
+# BOF Studio
+.env*.local
+.bof-media/

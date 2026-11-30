@@ -1,65 +1,54 @@
 import { NextResponse } from 'next/server';
+import { submit, result, upload, balance, ProviderError } from '../../../../../lib/bof/providers.js';
 
-const MUAPI_BASE = 'https://api.muapi.ai';
+// BOF Studio: this route used to proxy everything to api.muapi.ai.
+// It now answers the studio's Muapi-shaped calls with VidLab (first) and kie.ai (fallback).
+// See lib/bof/providers.js.
 
-function getApiKey(request) {
-    const headerKey = request.headers.get('x-api-key');
-    if (headerKey) return headerKey;
-    // Cookie-based auth removed for security (CWE-522)
-    return null;
+export const dynamic = 'force-dynamic';
+
+function fail(err) {
+    const status = err instanceof ProviderError ? err.status : 500;
+    // `detail` is what the studio UI shows the user.
+    return NextResponse.json({ detail: err.message, error: err.message }, { status });
 }
 
-function cleanHeaders(request) {
-    const headers = new Headers(request.headers);
-    headers.delete('host');
-    headers.delete('connection');
-    headers.delete('cookie');
-    return headers;
-}
-
-// Proxies /api/api/v1/* -> https://api.muapi.ai/api/v1/*
-// This is required because the AiAgent library hardcodes a double /api/api
-export async function GET(request, { params }) {
+async function pathOf(params) {
     const slug = await params;
-    const pathSegments = slug.path || [];
-    const path = pathSegments.join('/');
-    
-    const { search } = new URL(request.url);
-    const targetUrl = `${MUAPI_BASE}/api/v1/${path}${search}`;
+    return (slug.path || []).join('/');
+}
 
-    const headers = cleanHeaders(request);
-    const apiKey = getApiKey(request);
-
-    // NOTE: credential logging removed for security (CWE-200)
-    if (apiKey) headers.set('x-api-key', apiKey);
-
+export async function GET(request, { params }) {
+    const path = await pathOf(params);
     try {
-        const response = await fetch(targetUrl, { headers, method: 'GET' });
-        const data = await response.json();
-        return NextResponse.json(data, { status: response.status });
-    } catch (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        let m = /^predictions\/([^/]+)\/result$/.exec(path);
+        if (m) return NextResponse.json(await result(m[1]));
+        if (path === 'account/balance') return NextResponse.json(await balance());
+        return NextResponse.json({ detail: `Not available in BOF Studio: ${path}` }, { status: 404 });
+    } catch (err) {
+        return fail(err);
     }
 }
 
 export async function POST(request, { params }) {
-    const slug = await params;
-    const pathSegments = slug.path || [];
-    const path = pathSegments.join('/');
-    
-    const { search } = new URL(request.url);
-    const targetUrl = `${MUAPI_BASE}/api/v1/${path}${search}`;
-
-    const headers = cleanHeaders(request);
-    const apiKey = getApiKey(request);
-    if (apiKey) headers.set('x-api-key', apiKey);
-
+    const path = await pathOf(params);
     try {
-        const body = await request.arrayBuffer();
-        const response = await fetch(targetUrl, { method: 'POST', headers, body });
-        const data = await response.json();
-        return NextResponse.json(data, { status: response.status });
-    } catch (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        let m = /^predictions\/([^/]+)\/result$/.exec(path);
+        if (m) return NextResponse.json(await result(m[1]));
+        if (path === 'upload_file') {
+            const form = await request.formData();
+            const file = form.get('file');
+            if (!file || typeof file === 'string') {
+                return NextResponse.json({ detail: 'No file in upload' }, { status: 400 });
+            }
+            return NextResponse.json({ url: await upload(file) });
+        }
+        if (path.includes('/')) {
+            return NextResponse.json({ detail: `Not available in BOF Studio: ${path}` }, { status: 404 });
+        }
+        const payload = await request.json().catch(() => ({}));
+        return NextResponse.json(await submit(path, payload));
+    } catch (err) {
+        return fail(err);
     }
 }

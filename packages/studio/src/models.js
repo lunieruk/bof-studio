@@ -42302,3 +42302,21 @@ export const audioModels = [
 ];
 
 export const getAudioModelById = (id) => audioModels.find(m => m.id === id);
+
+// ---- BOF Studio ----
+// Only show the models BOF Studio can actually run (VidLab first, kie as backup).
+// Keep in step with ROUTES in lib/bof/providers.js.
+const BOF_STUDIO_MODELS = new Set([
+    'nano-banana-pro', 'nano-banana-pro-edit',
+    'nano-banana-2', 'nano-banana-2-edit',
+    'nano-banana-2-1', 'nano-banana-2-1-edit',
+    'seedream-5.5',
+    'gpt-image-2-text-to-image', 'gpt-image-2-image-to-image',
+    'seedance-2-text-to-video', 'seedance-2-image-to-video', 'seedance-2-omni-reference-no-video',
+    'seedance-2-text-to-video-fast', 'seedance-2-image-to-video-fast',
+    'seedance-2-mini-text-to-video', 'seedance-2-mini-omni-reference',
+]);
+for (const list of [t2iModels, i2iModels, t2vModels, i2vModels]) {
+    const keep = list.filter((m) => BOF_STUDIO_MODELS.has(m.id));
+    list.splice(0, list.length, ...keep);
+}

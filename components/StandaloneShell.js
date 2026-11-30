@@ -261,6 +261,14 @@ const NAVIGATION_CATEGORIES = [
   }
 ];
 
+// BOF Studio: only the studios wired to VidLab/kie are shown.
+const BOF_STUDIO_TABS = new Set(['image', 'video']);
+for (let i = NAVIGATION_CATEGORIES.length - 1; i >= 0; i--) {
+  const category = NAVIGATION_CATEGORIES[i];
+  category.tabIds = category.tabIds.filter((id) => BOF_STUDIO_TABS.has(id));
+  if (category.tabIds.length === 0) NAVIGATION_CATEGORIES.splice(i, 1);
+}
+
 const EXPLORE_APPS_TAB = TABS.find((tab) => tab.id === 'apps');
 
 const getNavigationCategory = (tabId) => (
@@ -577,7 +585,8 @@ export default function StandaloneShell({ locale = 'en' }) {
 
   useEffect(() => {
     setHasMounted(true);
-    const stored = localStorage.getItem(STORAGE_KEY);
+    // BOF Studio: provider keys live on the server, so the browser just needs a placeholder identity.
+    const stored = localStorage.getItem(STORAGE_KEY) || 'bof-studio';
     if (stored) {
       setApiKey(stored);
       fetchBalance(stored);
