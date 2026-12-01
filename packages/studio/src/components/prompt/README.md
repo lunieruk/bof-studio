@@ -73,3 +73,13 @@ as `value`, `onChange`, `onClick`, and `disabled`.
 Use slots through normal React children for media pickers, mode switches,
 status messages, and Studio-specific controls. Avoid adding model-specific
 conditionals to the shared prompt components.
+
+## Prompt writer strip
+
+`PromptWriterBar` sits directly under `PromptTextarea` in Image and Video
+Studio. It is the one place that calls `/api/bof/prompt` (through
+`packages/studio/src/promptWriter.js`) to have Claude, Grok or Gemini write the
+prompt into the box. It is built only from the primitives above and keeps its
+own state; the owning Studio passes `prompt`, `setPrompt`, the attached picture
+links, the model name, and an `onBusyChange` callback so Generate stays disabled
+while a prompt is being written. Its text is English constants on purpose.
