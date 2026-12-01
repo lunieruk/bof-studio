@@ -46,6 +46,7 @@ export default function PromptWriterBar({
   const [prefs, setPrefs] = useState(() => ({ mode: "write", writerKey: null }));
   const [writers, setWriters] = useState([]);
   const [loadError, setLoadError] = useState(null);
+  const [loaded, setLoaded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState(null); // { text, warnings, notes }
@@ -76,6 +77,7 @@ export default function PromptWriterBar({
       .then((data) => {
         setWriters(data.writers);
         setLoadError(null);
+        setLoaded(true);
       })
       .catch((err) => {
         if (err?.name !== "AbortError") setLoadError(err.message);
@@ -90,6 +92,19 @@ export default function PromptWriterBar({
       return next;
     });
   }, []);
+
+  // If the strip unmounts mid-write (e.g. a Video workflow hides it), drop the
+  // in-flight result and give Generate back, so a late answer can never
+  // overwrite what Haris typed meanwhile.
+  const busyChangeRef = useRef(onBusyChange);
+  busyChangeRef.current = onBusyChange;
+  useEffect(
+    () => () => {
+      requestId.current++;
+      busyChangeRef.current?.(false);
+    },
+    [],
+  );
 
   const setBusyBoth = useCallback(
     (v) => {
@@ -236,7 +251,7 @@ export default function PromptWriterBar({
             aria-expanded={menuOpen}
             className={promptControlClassName({ active: menuOpen, compact: true })}
           >
-            <span className={PROMPT_CONTROL_LABEL_CLASS}>{writer ? writer.label : loadError ? "Writers unavailable" : "Loading…"}</span>
+            <span className={PROMPT_CONTROL_LABEL_CLASS}>{writer ? writer.label : loadError ? "Writers unavailable" : loaded ? "No writers available" : "Loading…"}</span>
             <PromptChevronIcon />
           </button>
           {menuOpen && (

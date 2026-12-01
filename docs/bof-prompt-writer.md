@@ -61,3 +61,11 @@ If the file and the hash disagree the Stylist refuses to run.
 ## Not proven yet
 
 Grok's request shape and image support, agy's behaviour on the server, and whether the image tools honour `@image_N` are checked in the live tests, not by these unit tests.
+
+## Deploy notes (bof-01, 1 Dec 2026)
+
+- Run `npm install` before `next build` (adds `@anthropic-ai/sdk`).
+- Add `ANTHROPIC_API_KEY` and `XAI_API_KEY` to `~/bof-studio/.env.local` (names only here; values from the Mac's stores).
+- Service env: `BOF_AGY_BIN=/home/haris/.local/bin/agy` (agy is not on the service PATH), `BOF_GROK_ENABLED=1`, `BOF_GEMINI_ENABLED=1` (both proven on the test instance 1 Dec).
+- Any second (test) instance or build on bof-01 runs with `OOMScoreAdjust=1000` so the kernel kills it before the live Studio.
+- A Claude/Grok call that times out keeps its spend hold for the day (the provider may still have billed it).
