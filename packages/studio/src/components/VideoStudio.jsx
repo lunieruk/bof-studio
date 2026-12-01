@@ -96,6 +96,7 @@ import {
   promptMediaButtonClassName,
 } from "./prompt/PromptComposer.jsx";
 import usePromptMenu from "./prompt/usePromptMenu.js";
+import PromptWriterBar from "./prompt/PromptWriterBar.jsx";
 import en from "../messages/en/videoStudio.json";
 import zh from "../messages/zh/videoStudio.json";
 import { resolveCopy } from "../i18nUtils";
@@ -865,6 +866,7 @@ export default function VideoStudio({
 
   // ── prompt ──
   const [prompt, setPrompt] = useState("");
+  const [writingPrompt, setWritingPrompt] = useState(false); // the "Write prompt" strip is busy
 
   // ── refs ──
   const containerRef = useRef(null);
@@ -2888,6 +2890,18 @@ export default function VideoStudio({
                 disabled={promptDisabled}
               />
               )}
+              {!promptDisabled && !selectedWorkflowId && (
+                <PromptWriterBar
+                  target="video"
+                  prompt={prompt}
+                  setPrompt={setPrompt}
+                  imageUrls={uploadedImageUrls}
+                  modelName={selectedPickerLabel}
+                  disabled={generating}
+                  onBusyChange={setWritingPrompt}
+                  textareaRef={textareaRef}
+                />
+              )}
             </div>
           </div>
 
@@ -3397,7 +3411,7 @@ export default function VideoStudio({
             {/* Generate button */}
             <PromptAction
               onClick={handleGenerate}
-              disabled={generating || mediaUploading || (selectedTool?.group === "continueGenerated" && !hasContinuationSource) || (selectedVeoTool && !selectedVeoSource)}
+              disabled={generating || writingPrompt || mediaUploading || (selectedTool?.group === "continueGenerated" && !hasContinuationSource) || (selectedVeoTool && !selectedVeoSource)}
             >
               {generating ? (
                 <>

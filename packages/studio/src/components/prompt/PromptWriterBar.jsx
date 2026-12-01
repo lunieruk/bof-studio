@@ -1,0 +1,343 @@
+"use client";
+
+// "Write prompt" strip under the prompt box: Claude, Grok or Gemini writes the prompt and it
+// lands in the box for Haris to edit. Built only from the shared prompt primitives.
+// Text is English constants on purpose (BOF Studio is English-only; no messages/ files touched).
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import toast from "react-hot-toast";
+import {
+  PROMPT_CONTROL_LABEL_CLASS,
+  PromptChevronIcon,
+  PromptMenuItem,
+  PromptMenuList,
+  PromptPopover,
+  PromptPopoverHeader,
+  PromptSegmentOption,
+  PromptSegmentedControl,
+  promptControlClassName,
+} from "./PromptComposer.jsx";
+import usePromptMenu from "./usePromptMenu.js";
+import {
+  fetchWriters,
+  requestPrompt,
+  shouldHold,
+  isAlreadyWritten,
+  loadPrefs,
+  savePrefs,
+  pickWriter,
+  writerKey,
+  formatStatus,
+} from "../../promptWriter.js";
+
+const STYLIST_HINT =
+  "Picture 1 = her face, picture 2 = the product. Type the product in your own words.";
+
+export default function PromptWriterBar({
+  target = "image",
+  prompt,
+  setPrompt,
+  imageUrls = [],
+  modelName = "",
+  disabled = false,
+  onBusyChange,
+  textareaRef,
+}) {
+  const [prefs, setPrefs] = useState(() => ({ mode: "write", writerKey: null }));
+  const [writers, setWriters] = useState([]);
+  const [loadError, setLoadError] = useState(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState(null); // { text, warnings, notes }
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [held, setHeld] = useState(null); // result waiting behind "Apply written prompt"
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+
+  // Latest values for async callbacks.
+  const live = useRef({ prompt, urls: imageUrls });
+  live.current = { prompt, urls: imageUrls };
+  const requestId = useRef(0);
+  const history = useRef({ brief: null, written: null }); // brief = what Haris typed; written = last prompt we inserted
+  const containerRef = useRef(null);
+
+  const mode = target === "video" ? "write" : prefs.mode;
+  const writer = pickWriter(writers, prefs.writerKey);
+
+  // Load saved prefs once (after mount, so server and first client render agree).
+  useEffect(() => {
+    setPrefs(loadPrefs(window.localStorage));
+  }, []);
+
+  // Load the writer list.
+  useEffect(() => {
+    const ac = new AbortController();
+    fetchWriters({ signal: ac.signal })
+      .then((data) => {
+        setWriters(data.writers);
+        setLoadError(null);
+      })
+      .catch((err) => {
+        if (err?.name !== "AbortError") setLoadError(err.message);
+      });
+    return () => ac.abort();
+  }, []);
+
+  const updatePrefs = useCallback((patch) => {
+    setPrefs((p) => {
+      const next = { ...p, ...patch };
+      savePrefs(window.localStorage, next);
+      return next;
+    });
+  }, []);
+
+  const setBusyBoth = useCallback(
+    (v) => {
+      setBusy(v);
+      onBusyChange?.(v);
+    },
+    [onBusyChange],
+  );
+
+  const applyResult = useCallback(
+    (result, brief) => {
+      history.current = { brief, written: result.prompt };
+      setPrompt(result.prompt);
+      setCanUndo(true);
+      setCanRedo(false);
+      setHeld(null);
+      requestAnimationFrame(() => textareaRef?.current?.focus());
+    },
+    [setPrompt, textareaRef],
+  );
+
+  const run = useCallback(
+    async (brief) => {
+      if (!writer) {
+        toast.error("No prompt writer is available on this server.");
+        return;
+      }
+      const urls = [...live.current.urls];
+      if (!brief.trim() && urls.length === 0) {
+        toast.error("Type what you want first.");
+        return;
+      }
+      const id = ++requestId.current;
+      const snapshot = { prompt: live.current.prompt, urls };
+      setBusyBoth(true);
+      setStatus(null);
+      setHeld(null);
+      try {
+        const result = await requestPrompt({
+          mode,
+          target,
+          writer: writer.id,
+          model: writer.model,
+          brief,
+          image_urls: urls,
+          model_name: modelName || "",
+        });
+        if (id !== requestId.current) return; // a newer request owns the box
+        const label = writers.find((w) => w.id === result.writer && w.model === result.model)?.label || writer.label;
+        setStatus({ text: formatStatus(result, label), warnings: result.warnings || [], notes: result.notes, costNote: result.cost_note });
+        if (shouldHold({ snapshot, current: live.current })) {
+          setHeld({ result, brief });
+          toast("Your prompt or pictures changed while it was writing. The written prompt is waiting for you.");
+        } else {
+          applyResult(result, brief);
+        }
+      } catch (err) {
+        if (id !== requestId.current) return;
+        if (err.code === "bad_format") {
+          console.warn("Prompt writer returned an unusable format. Raw answer:", err.raw);
+          toast.error(`${err.message} Press Redo.`);
+        } else {
+          toast.error(err.message);
+        }
+      } finally {
+        if (id === requestId.current) setBusyBoth(false);
+      }
+    },
+    [writer, mode, target, modelName, writers, applyResult, setBusyBoth],
+  );
+
+  const onWrite = () => {
+    const text = live.current.prompt;
+    if (mode === "stylist" && isAlreadyWritten(text, history.current.written)) {
+      toast("This is already a written prompt. Redo for another take, or Undo to change your brief.");
+      return;
+    }
+    run(text);
+  };
+  const onUndo = () => {
+    if (history.current.brief == null) return;
+    setPrompt(history.current.brief);
+    setHeld(null);
+    setCanUndo(false);
+    setCanRedo(true);
+    requestAnimationFrame(() => textareaRef?.current?.focus());
+  };
+  const onRedo = () => {
+    if (history.current.brief == null) return;
+    run(history.current.brief);
+  };
+
+  // Close the writer menu on an outside click.
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onDown = (e) => {
+      if (!containerRef.current?.contains(e.target)) setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [menuOpen]);
+
+  const { triggerRef, menuRef, onTriggerKeyDown, onMenuKeyDown, closeMenu } = usePromptMenu({
+    open: menuOpen,
+    onOpen: () => setMenuOpen(true),
+    onClose: () => setMenuOpen(false),
+    selectionKey: writer ? writerKey(writer) : "",
+  });
+
+  const eyeFirst = status?.notes
+    ? [
+        ["What to check by eye", status.notes.eye_checks],
+        ["Recipe", status.notes.recipe],
+        ["Colour word", status.notes.colour_word],
+        ["Pieces", status.notes.pieces],
+        ["Self-check", status.notes.self_check],
+      ].filter(([, v]) => v)
+    : [];
+
+  const controlsDisabled = disabled || busy;
+
+  return (
+    <div ref={containerRef} className="flex flex-col gap-1.5 px-1 pb-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <PromptSegmentedControl>
+          <PromptSegmentOption selected={mode === "write"} onClick={() => updatePrefs({ mode: "write" })} disabled={controlsDisabled}>
+            Write
+          </PromptSegmentOption>
+          {target !== "video" && (
+            <PromptSegmentOption selected={mode === "stylist"} onClick={() => updatePrefs({ mode: "stylist" })} disabled={controlsDisabled}>
+              Stylist
+            </PromptSegmentOption>
+          )}
+        </PromptSegmentedControl>
+
+        <div className="relative">
+          <button
+            type="button"
+            ref={triggerRef}
+            onClick={() => setMenuOpen((o) => !o)}
+            onKeyDown={onTriggerKeyDown}
+            disabled={controlsDisabled || writers.length === 0}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            className={promptControlClassName({ active: menuOpen, compact: true })}
+          >
+            <span className={PROMPT_CONTROL_LABEL_CLASS}>{writer ? writer.label : loadError ? "Writers unavailable" : "Loading…"}</span>
+            <PromptChevronIcon />
+          </button>
+          {menuOpen && (
+            <PromptPopover ref={menuRef} onKeyDown={onMenuKeyDown} fitViewport className="w-[260px]">
+              <PromptPopoverHeader>Who writes it</PromptPopoverHeader>
+              <PromptMenuList>
+                {writers.map((w) => (
+                  <PromptMenuItem
+                    key={writerKey(w)}
+                    selected={!!writer && writerKey(w) === writerKey(writer)}
+                    disabled={!w.available}
+                    description={w.available ? undefined : w.reason}
+                    wrapDescription
+                    onClick={() => {
+                      updatePrefs({ writerKey: writerKey(w) });
+                      closeMenu(true);
+                    }}
+                    className={w.available ? "" : "opacity-50 cursor-not-allowed"}
+                  >
+                    {w.label}
+                  </PromptMenuItem>
+                ))}
+              </PromptMenuList>
+            </PromptPopover>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={onWrite}
+          disabled={controlsDisabled || !writer}
+          className={promptControlClassName({ compact: true, className: "text-[#22d3ee] disabled:opacity-50 disabled:cursor-not-allowed" })}
+        >
+          {busy ? (
+            <>
+              <span className="animate-spin inline-block">◌</span>
+              <span className={PROMPT_CONTROL_LABEL_CLASS}>Writing…</span>
+            </>
+          ) : (
+            <span className={PROMPT_CONTROL_LABEL_CLASS}>Write prompt</span>
+          )}
+        </button>
+
+        <div className="flex flex-wrap items-center gap-x-2 text-xs text-white/40 sm:ml-auto">
+          {status && <span>{status.text}</span>}
+          {canUndo && (
+            <button type="button" onClick={onUndo} disabled={controlsDisabled} className="underline-offset-2 hover:text-white/70 hover:underline disabled:opacity-40">
+              Undo
+            </button>
+          )}
+          {(canUndo || canRedo) && (
+            <button type="button" onClick={onRedo} disabled={controlsDisabled} className="underline-offset-2 hover:text-white/70 hover:underline disabled:opacity-40">
+              Redo
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* R16: everything below the control row scrolls inside a capped height so the panel stays small on a phone. */}
+      <div className="flex max-h-[28vh] flex-col gap-1.5 overflow-y-auto custom-scrollbar">
+        {mode === "stylist" && <p className="text-xs text-white/40">{STYLIST_HINT}</p>}
+        {loadError && <p className="text-xs text-amber-300/80">{loadError}</p>}
+
+        {held && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#22d3ee]/20 bg-[#22d3ee]/5 px-3 py-2 text-xs text-white/70">
+            <span>A written prompt is ready, but your prompt or pictures changed meanwhile.</span>
+            <button type="button" onClick={() => applyResult(held.result, held.brief)} className="font-semibold text-[#22d3ee] hover:underline">
+              Apply written prompt
+            </button>
+            <button type="button" onClick={() => setHeld(null)} className="text-white/40 hover:text-white/70">
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {status?.warnings?.length > 0 && (
+          <ul className="flex flex-col gap-0.5 text-xs text-amber-300/80">
+            {status.warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        )}
+
+        {eyeFirst.length > 0 && (
+          <div className="text-xs">
+            <button type="button" onClick={() => setNotesOpen((o) => !o)} aria-expanded={notesOpen} className="text-white/50 hover:text-white/80">
+              {notesOpen ? "Hide outfit notes" : "Outfit notes"}
+            </button>
+            {notesOpen && (
+              <dl className="mt-1 max-h-40 overflow-y-auto custom-scrollbar rounded-lg border border-white/[0.06] bg-white/[0.02] p-2 text-white/60">
+                {eyeFirst.map(([k, v]) => (
+                  <div key={k} className="mb-1.5 last:mb-0">
+                    <dt className="font-semibold text-white/70">{k}</dt>
+                    <dd className="whitespace-pre-wrap">{v}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

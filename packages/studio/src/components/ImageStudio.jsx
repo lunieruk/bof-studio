@@ -57,6 +57,7 @@ import {
   promptControlClassName,
   promptMediaButtonClassName,
 } from "./prompt/PromptComposer.jsx";
+import PromptWriterBar from "./prompt/PromptWriterBar.jsx";
 import en from "../messages/en/imageStudio.json";
 import zh from "../messages/zh/imageStudio.json";
 import { resolveCopy } from "../i18nUtils";
@@ -1004,6 +1005,7 @@ export default function ImageStudio({
 
   // ── Prompt / upload state ───────────────────────────────────────────────
   const [prompt, setPrompt] = useState("");
+  const [writingPrompt, setWritingPrompt] = useState(false); // the "Write prompt" strip is busy
   const [uploadedImageUrls, setUploadedImageUrls] = useState([]);
   const [swapImageUrl, setSwapImageUrl] = useState(null);
   const [uploadHistory, setUploadHistory] = useState([]); // persisted reference images history
@@ -1672,6 +1674,16 @@ export default function ImageStudio({
               onChange={(e) => setPrompt(e.target.value)}
               placeholder={placeholderText}
             />
+            <PromptWriterBar
+              target="image"
+              prompt={prompt}
+              setPrompt={setPrompt}
+              imageUrls={uploadedImageUrls}
+              modelName={selectedModelDisplayName}
+              disabled={generating}
+              onBusyChange={setWritingPrompt}
+              textareaRef={textareaRef}
+            />
           </div>
 
           {/* Bottom row: controls + generate */}
@@ -1887,7 +1899,7 @@ export default function ImageStudio({
             {/* Generate button */}
             <PromptAction
               onClick={handleGenerate}
-              disabled={generating}
+              disabled={generating || writingPrompt}
             >
               {generating ? (
                 <>
