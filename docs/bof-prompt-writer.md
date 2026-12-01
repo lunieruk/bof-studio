@@ -1,0 +1,63 @@
+# BOF Studio prompt writer
+
+A "Write prompt" strip under the prompt box in the Image and Video studios. Claude, Grok or Gemini writes the prompt, it lands in the box, Haris edits it, Generate is unchanged.
+
+- **Write**: Haris says what he wants (and may attach pictures); the writer returns one paste-ready prompt for the generator he is using.
+- **Stylist** (images only): Haris types a product in his own words; the writer fills outfit slots from the styling rulebook and the app assembles the full prompt. The app, not the model, writes the reference lines (`Use @image_N for her face...`), the jewellery and hair line, the bedroom setting (with "plain white phone case") and the ending.
+
+Code: `lib/bof/prompt-writer/` (no `next/*` imports), route `app/api/bof/prompt/route.js`, UI `packages/studio/src/components/prompt/PromptWriterBar.jsx`, browser helper `packages/studio/src/promptWriter.js`. Tests: `node --test tests/promptWriter*.test.mjs` (no install needed).
+
+## API
+
+`GET /api/bof/prompt` lists writers (`available`, `reason`) and the caps. `POST /api/bof/prompt` body:
+`{ mode: "write"|"stylist", target: "image"|"video", writer, model, brief, image_urls[], model_name }`.
+Success: `{ ok, prompt, notes, warnings[], usage, cost_usd, cost_note, ms, model, rulebook_version, fixed_blocks_version }`.
+Errors: `{ detail, error, code }` with codes `bad_request` 400, `image_unreadable` 400, `cost_cap` 402, `cross_site` 403, `refusal` 422, `daily_cap` 429, `busy` 429 (Gemini queue full), `provider_error` / `bad_format` / `truncated` 502, `writer_unavailable` 503, `timeout` 504. `bad_format` also returns `raw`.
+
+## Environment variables (names only)
+
+| Name | Meaning | Default |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | Claude writer | none (writer greyed out) |
+| `XAI_API_KEY` | Grok writer | none |
+| `BOF_GROK_ENABLED` | `1` shows Grok in the picker (set after the live proof) | off |
+| `BOF_GEMINI_ENABLED` | `1` enables Gemini (set after the agy file-read test passes) | off |
+| `BOF_AGY_BIN` | path to the agy binary | `agy` |
+| `BOF_AGY_MODEL` | agy model | `gemini-4-neon-medium` |
+| `BOF_AGY_DAILY_MAX` | agy requests per UTC day | 40 |
+| `BOF_PROMPT_MAX_COST_USD` | per-call cap | 0.25 |
+| `BOF_PROMPT_DAILY_CAP_USD` | daily cap (UTC day) | 5 |
+| `BOF_PROMPT_EFFORT` | Claude effort | `medium` |
+| `BOF_PROMPT_CLAUDE_FALLBACK` | `0` turns off the server-side refusal fallback | on |
+| `BOF_PROMPT_PRICES_JSON` | price overrides, e.g. `{"grok-4.7":{"in":2,"out":6}}` | built-in table |
+| `BOF_PROMPT_IMAGE_HOSTS` | extra hosts pictures may be fetched from (comma list) | `vidlab.ai` and subdomains |
+| `BOF_STUDIO_MEDIA_DIR` | where the log is written | `.bof-media` |
+
+## Spend control
+
+Per-call cap: the output budget is whatever the cap leaves after the estimated input (`ceil(chars/3.5) + 2500 per picture`); if input alone is over the cap, or under 1500 output tokens remain, the call is refused (402) before any provider is contacted. Daily cap: the per-call cap is reserved against today's total when a call starts, replaced by the real cost when it finishes, released on failure. No call is retried automatically. Prices (USD per million tokens): Claude Opus 5.5 4/20, Sonnet 5.5 2/10 (confirmed 1 Dec 2026), Grok 4.7 2/6 (**unverified**).
+
+## Log
+
+One JSON line per call at `$BOF_STUDIO_MEDIA_DIR/prompt-writer-log.jsonl`: time, mode, target, writer, model, tokens, cost, ms, code, picture count, the brief and the final prompt. Never keys, headers, image data or raw model output.
+
+## Pictures
+
+Uploaded pictures are remote (VidLab links). Only https links on `vidlab.ai`, its subdomains, or `BOF_PROMPT_IMAGE_HOSTS` are fetched (no redirects, 10 s, 12 MB max, type checked from the file bytes). With `sharp` installed they are shrunk to 1568 px JPEG; without it a picture over 3.5 MB is refused. The Stylist shows the writer only the first two pictures and asks which is the face and which the product (`<picture_roles>`); the reference lines use the numbers the writer reports.
+
+## Gemini via agy
+
+agy gets a whole task in a throwaway folder (`TASK.md` plus the pictures), started with `--sandbox --mode plan`, no shell, no permission-skipping flag, a scrubbed environment, detached (the whole process group is killed on timeout). One run at a time plus one queued. Measured 1 Dec 2026 on the Mac (agy 1.5.21): reading files inside the folder works with no prompt; reading a file outside it is auto-denied in headless mode. `--disable-slash-commands` turns `--mode plan` into a no-op, so it is not passed. If agy reports an authentication error, Gemini is marked unavailable until the server restarts.
+
+## Updating the styling rulebook
+
+1. `cp` the new `CATALOGUE-MERGED.md` from the research folder over `lib/bof/prompt-writer/rulebook/CATALOGUE-MERGED.md` (never retype it).
+2. `shasum -a 256` it; put the hash in `RULEBOOK_SHA256` and a new date in `RULEBOOK_VERSION` in `lib/bof/prompt-writer/rulebook.js`.
+3. Edit `rulebook/house-rulings.md` if a ruling changed (each carries its source and date).
+4. `node --test tests/promptWriter*.test.mjs`.
+
+If the file and the hash disagree the Stylist refuses to run.
+
+## Not proven yet
+
+Grok's request shape and image support, agy's behaviour on the server, and whether the image tools honour `@image_N` are checked in the live tests, not by these unit tests.
