@@ -61,7 +61,7 @@ test('parsePictureOverrides: digits, words, pic, photo, @image_N, several in one
 
 // ---------- assembly ----------
 test('five shuffled roles land on the right numbers; order of the prompt is fixed', () => {
-  const r = assemble(`5: face\n3: ${TOP}\n1: ${JEANS}\n4: pose | hand on hip\n2: ${BAG}`);
+  const r = assemble(`5: face\n3: ${TOP}\n1: ${JEANS}\n4: pose | hand on hip\n2: ${BAG}`, { extra: { facePicture: 5 } });
   const p = r.prompt;
   assert.ok(p.startsWith('Use @image_5 for her face and hair exactly (same woman). Use @image_1 for the blue straight-leg jeans exactly: mid-blue wash, high waist; stitching and badge exactly as @image_1. Use @image_2 for the black quilted bag exactly'));
   assert.ok(p.includes('Use @image_3 for the white ribbed crop top exactly: fitted, square neck; stitching and details exactly as @image_3.'));
@@ -81,7 +81,7 @@ test('no @image_N ever exceeds the picture count, and none appears for unknown p
   const nums = [...r.prompt.matchAll(/@image_(\d+)/g)].map((m) => Number(m[1]));
   assert.ok(nums.every((n) => n >= 1 && n <= 5));
   assert.ok(!nums.includes(3));
-  assert.ok(r.warnings.includes("Picture 3 was not identified and is not named. Say what it is (e.g. 'picture 3 is the bag') and press Redo."));
+  assert.ok(r.warnings.includes("Picture 3 was not identified and is not named. Say what it is (e.g. 'picture 3 is the bag') and press Write prompt again."));
   assert.equal(r.pictures[2].label, 'not identified');
   assert.equal(r.needs_check, true);
 });
@@ -116,6 +116,8 @@ test('identical nouns, two tops, product missing from the outfit', () => {
 test('same_as from the writer; scene replaces the bedroom', () => {
   const r = assemble(`1: face\n2: ${JEANS}\n3: same_as 2\n4: scene | grey living room`, { shown: [1, 2, 3, 4] });
   assert.ok(r.prompt.includes('@image_3 is another view of the same blue straight-leg jeans.'));
+  assert.ok(r.warnings.includes('Picture 3 was read as another view of picture 2 (the blue straight-leg jeans): check it.'));
+  assert.equal(r.needs_check, true);
   assert.ok(r.prompt.includes(REF_SCENE(4)));
   assert.ok(!r.prompt.includes(SETTING));
   assert.ok(r.prompt.includes('Setting: full-length mirror selfie in the room from @image_4;') && r.prompt.includes('vertical 9:16 phone photo, natural skin texture, not a studio shot.'));
@@ -136,7 +138,7 @@ test('no badge or prints: plain ending', () => {
 });
 
 test("Haris's labels: a match is quiet, a mismatch only warns, nothing is rewritten", () => {
-  const ok = assemble(`1: face\n2: ${BAG}`, { shown: [1, 2], extra: { overrides: { 2: 'bag' } } });
+  const ok = assemble(`1: face\n2: ${BAG}`, { shown: [1, 2], extra: { facePicture: 1, overrides: { 2: 'bag' } } });
   assert.deepEqual(ok.warnings.filter((w) => /You said/.test(w)), []);
   const bad = assemble(`1: face\n2: ${TOP}`, { shown: [1, 2], extra: { overrides: { 2: 'jeans', 7: 'the coat' } } });
   assert.ok(bad.warnings.includes('You said picture 2 is jeans, but the writer read it as white ribbed crop top: check it.'));
@@ -149,7 +151,7 @@ test('the writer reporting a conflict with a note warns and holds; "none" is qui
   const c = assemble(`1: face\n2: ${TOP}`, { shown: [1, 2], body: `${BODY}<conflicts>picture 2: he says the bag, it shows a crop top</conflicts>` });
   assert.ok(c.warnings.includes('The writer says your note does not match the pictures: picture 2: he says the bag, it shows a crop top'));
   assert.equal(c.needs_check, true);
-  const n = assemble(`1: face\n2: ${TOP}`, { shown: [1, 2], body: `${BODY}<conflicts>None.</conflicts>` });
+  const n = assemble(`1: face\n2: ${TOP}`, { shown: [1, 2], body: `${BODY}<conflicts>None.</conflicts>`, extra: { facePicture: 1 } });
   assert.deepEqual(n.warnings, []);
 });
 
@@ -178,4 +180,58 @@ test('buildAutoTask: names shown pictures, the face and notes to check; warns ab
   const r = assembleAutoPrompt({ tags: parseAutoTags(ex), raw: ex, shown: [1, 2, 3, 4, 5, 6] });
   assert.ok(r.prompt.startsWith('Use @image_1 for her face'));
   assert.deepEqual(r.pictures.map((p) => p.role), ['face', 'product', 'product', 'pose', 'same_as', 'unknown']);
+});
+
+// ---------- review fixes (2 Dec 2026) ----------
+test('fix 1: Haris\'s claim matches on its head noun or slot, not on a shared colour word', () => {
+  const run = (said, line) => assemble(`1: face\n2: ${line}`, { shown: [1, 2], extra: { facePicture: 1, overrides: { 2: said } } });
+  const RED_TOP = 'product | top | red crop top | ribbed | logo=none';
+  const bad = run('the red bag', RED_TOP);
+  assert.ok(bad.warnings.includes('You said picture 2 is the red bag, but the writer read it as red crop top: check it.'));
+  assert.equal(bad.needs_check, true);
+  for (const [said, line] of [['bags', BAG], ['the bag', 'product | bag | black tote | leather | logo=none'], ['jeans', JEANS], ['trousers', JEANS],
+    ['the jacket', 'product | outerwear | red padded coat | quilted | logo=none'], ['trainers', 'product | shoes | white sneakers | leather | logo=none'],
+    ['hoodie', 'product | top | grey sweatshirt | fleece | logo=none'], ['crop top', RED_TOP]]) {
+    assert.deepEqual(run(said, line).warnings.filter((w) => /You said/.test(w)), [], `${said} vs ${line}`);
+  }
+  assert.ok(run('the coat', JEANS).warnings.some((w) => /You said picture 2 is the coat/.test(w)));
+  assert.ok(run('her face', 'pose | hip').warnings.some((w) => /You said picture 2 is her face/.test(w)));
+});
+
+test('fix 2: a second <pictures> block is warned and held', () => {
+  const r = assemble(`1: face\n2: ${TOP}`, { shown: [1, 2], body: `${BODY}<pictures>\n1: face\n2: ${JEANS}\n</pictures>`, extra: { facePicture: 1 } });
+  assert.ok(r.warnings.includes('The writer gave more than one picture list; only the first was read. Check every picture line.'));
+  assert.equal(r.needs_check, true);
+});
+
+test('fix 3: a numbered line for a picture that is not attached is warned and held', () => {
+  const r = assemble(`1: face\n2: ${TOP}\n3: junk`, { shown: [1, 2], extra: { facePicture: 1 } });
+  assert.ok(r.warnings.includes("The writer described a picture 3 that isn't attached: check every picture line."));
+  assert.ok(!r.prompt.includes('@image_3'));
+  assert.equal(r.needs_check, true);
+});
+
+test('fix 4: same_as must point at an identified product', () => {
+  for (const target of ['face', 'pose | hip', 'scene | room']) {
+    const r = assemble(`1: ${target}\n2: same_as 1\n3: ${TOP}`, { shown: [1, 2, 3], extra: { facePicture: target === 'face' ? 1 : null } });
+    assert.ok(!r.prompt.includes('@image_2'), target);
+    assert.ok(r.warnings.some((w) => /Picture 2 was not identified/.test(w)), target);
+    assert.equal(r.pictures[1].role, 'unknown');
+  }
+});
+
+test('fix 5: a face only the writer claimed is warned and held', () => {
+  const r = assemble(`1: face\n2: ${TOP}`, { shown: [1, 2] });
+  assert.ok(r.prompt.startsWith('Use @image_1 for her face'));
+  assert.ok(r.warnings.includes('Picture 1 was read as her face: check it is Chelsea.'));
+  assert.equal(r.needs_check, true);
+  const known = assemble(`1: face\n2: ${TOP}`, { shown: [1, 2], extra: { facePicture: 1 } });
+  assert.deepEqual(known.warnings, []);
+});
+
+test('fix 9: unknown pictures say "press Write prompt again", never Redo', () => {
+  const r = assemble(`1: face\n2: unknown | dark\n3: face`, { shown: [1, 2, 3], extra: { facePicture: 1 } });
+  assert.ok(r.warnings.length >= 2);
+  assert.ok(r.warnings.every((w) => !/Redo/.test(w)));
+  assert.ok(r.warnings.includes("Picture 2 was not identified and is not named. Say what it is (e.g. 'picture 2 is the bag') and press Write prompt again."));
 });

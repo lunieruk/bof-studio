@@ -333,7 +333,7 @@ test('auto: 8 pictures go through (cost cap arithmetic included); 9 are refused,
   assert.ok(calls[0].maxOutputTokens >= 1500);
   // pictures 4-8 were not labelled by this answer: unknown, warned, held
   assert.equal(r.needs_check, true);
-  assert.ok(r.warnings.includes("Picture 8 was not identified and is not named. Say what it is (e.g. 'picture 8 is the bag') and press Redo."));
+  assert.ok(r.warnings.includes("Picture 8 was not identified and is not named. Say what it is (e.g. 'picture 8 is the bag') and press Write prompt again."));
   assert.ok(!/@image_[4-8]/.test(r.prompt));
   await assert.rejects(writePrompt(autoReq({ image_urls: vl(9) }), deps),
     (e) => e.code === 'bad_request' && e.message === 'Auto reads at most 8 pictures, the most the image model takes. Remove 1.');
