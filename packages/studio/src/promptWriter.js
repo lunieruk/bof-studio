@@ -5,6 +5,10 @@ export const PROMPT_API = '/api/bof/prompt';
 export const PERSONAS_API = '/api/bof/personas';
 export const PREFS_KEY = 'bof_prompt_writer_prefs';
 export const CLIENT_TIMEOUT_MS = 180000;
+// The Auto mode's button label lives here only: the name may change.
+export const AUTO_MODE_LABEL = 'Auto';
+export const AUTO_LABELS_KEY = 'bof_prompt_writer_auto_labels';
+const MODES = ['write', 'stylist', 'auto'];
 
 export class PromptWriterError extends Error {
   constructor(message, { code = 'error', raw = null, status = 0 } = {}) {
@@ -90,7 +94,7 @@ export function loadPrefs(storage) {
     const raw = storage?.getItem(PREFS_KEY);
     const p = raw ? JSON.parse(raw) : {};
     return {
-      mode: p.mode === 'stylist' ? 'stylist' : 'write',
+      mode: MODES.includes(p.mode) ? p.mode : 'write',
       writerKey: typeof p.writerKey === 'string' ? p.writerKey : null,
       persona: typeof p.persona === 'string' && p.persona ? p.persona : null,
     };
@@ -134,6 +138,54 @@ export async function fetchPersonas({ fetchImpl = globalThis.fetch, signal } = {
     throw new PromptWriterError(json?.detail || 'Could not load the personas.', { code: json?.code, status: res.status });
   }
   return json.personas.filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string');
+}
+
+/** True when the picture list differs (by value) from the one the labels were written for. */
+export function labelsStale(labelledUrls, urls) {
+  return Array.isArray(labelledUrls) && !sameList(labelledUrls, Array.isArray(urls) ? urls : []);
+}
+
+/**
+ * Auto: should the bar show "Pictures changed since this prompt was written"? Only while the box
+ * still holds @image_ numbers. With a stored list, compare by value; with none (e.g. a reload
+ * before this was stored), an Auto box with @image_ numbers can't be trusted either.
+ */
+export function autoPicturesStale({ record, prompt, urls, mode }) {
+  if (typeof prompt !== 'string' || !prompt.includes('@image_')) return false;
+  if (record && Array.isArray(record.urls)) return labelsStale(record.urls, urls);
+  return mode === 'auto';
+}
+
+/** The picture list an Auto prompt was written for, kept across reloads. */
+export function loadAutoLabels(storage) {
+  try {
+    const raw = storage?.getItem(AUTO_LABELS_KEY);
+    const r = raw ? JSON.parse(raw) : null;
+    return r && Array.isArray(r.urls) && r.urls.every((u) => typeof u === 'string') ? { urls: r.urls } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveAutoLabels(storage, record) {
+  try {
+    if (record) storage?.setItem(AUTO_LABELS_KEY, JSON.stringify({ urls: record.urls }));
+    else storage?.removeItem(AUTO_LABELS_KEY);
+  } catch {
+    // private mode / quota
+  }
+}
+
+/** Auto: one strip item per picture, with the link it was labelled from (for the thumbnail). */
+export function pictureStrip(pictures, urls) {
+  if (!Array.isArray(pictures)) return [];
+  return pictures.map((p) => ({
+    n: p.n,
+    label: p.label,
+    role: p.role,
+    url: Array.isArray(urls) ? urls[p.n - 1] || null : null,
+    unknown: p.role === 'unknown',
+  }));
 }
 
 /** Stylist only: 1 when the attached face is still picture 1, else undefined (the writer decides). */

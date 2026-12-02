@@ -30,11 +30,24 @@ import {
   formatStatus,
   fetchPersonas,
   facePictureFor,
+  AUTO_MODE_LABEL,
+  autoPicturesStale,
+  loadAutoLabels,
+  saveAutoLabels,
+  pictureStrip,
 } from "../../promptWriter.js";
 
 const STYLIST_HINT =
   "Picture 1 = her face, picture 2 = the product. Type the product in your own words.";
 const faceHint = (name) => `${name}'s face is picture 1. Add the product photo and type what you want.`;
+const AUTO_STALE =
+  "Pictures changed since this prompt was written: the @image numbers may point at the wrong photos. Press Write prompt again.";
+function autoHint(count, faceName, facePic) {
+  if (count === 0) return "Attach the face and product photos (up to 8). Studio labels each one: just say what you want.";
+  const pics = `${count} picture${count === 1 ? "" : "s"} attached.`;
+  if (faceName && facePic) return `${pics} ${faceName}'s face is picture ${facePic}. Studio labels the rest: just say what you want.`;
+  return `${pics} Studio labels each one: just say what you want.`;
+}
 
 export default function PromptWriterBar({
   target = "image",
@@ -62,6 +75,8 @@ export default function PromptWriterBar({
   const [held, setHeld] = useState(null); // result waiting behind "Apply written prompt"
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
+  // Auto: the picture list the box's @image numbers were written for ({ urls } or null), kept across reloads.
+  const [autoRecord, setAutoRecord] = useState(null);
 
   // Latest values for async callbacks.
   const live = useRef({ prompt, urls: imageUrls });
@@ -76,6 +91,7 @@ export default function PromptWriterBar({
   // Load saved prefs once (after mount, so server and first client render agree).
   useEffect(() => {
     setPrefs(loadPrefs(window.localStorage));
+    setAutoRecord(loadAutoLabels(window.localStorage));
   }, []);
 
   // Load the writer list.
@@ -147,7 +163,11 @@ export default function PromptWriterBar({
   );
 
   const applyResult = useCallback(
-    (result, brief) => {
+    (result, brief, urls) => {
+      // Auto: remember which pictures the @image numbers belong to; any other write clears it.
+      const record = result.mode === "auto" ? { urls: [...(urls || [])] } : null;
+      saveAutoLabels(window.localStorage, record);
+      setAutoRecord(record);
       history.current = { brief, written: result.prompt };
       setPrompt(result.prompt);
       setCanUndo(true);
@@ -183,16 +203,25 @@ export default function PromptWriterBar({
           brief,
           image_urls: urls,
           model_name: modelName || "",
-          face_picture: mode === "stylist" ? facePictureFor(personaFace, urls) : undefined,
+          face_picture: mode !== "write" ? facePictureFor(personaFace, urls) : undefined,
         });
         if (id !== requestId.current) return; // a newer request owns the box
         const label = writers.find((w) => w.id === result.writer && w.model === result.model)?.label || writer.label;
-        setStatus({ text: formatStatus(result, label), warnings: result.warnings || [], notes: result.notes, costNote: result.cost_note });
+        setStatus({
+          text: formatStatus(result, label),
+          warnings: result.warnings || [],
+          notes: result.notes,
+          costNote: result.cost_note,
+          strip: result.mode === "auto" ? pictureStrip(result.pictures, urls) : null,
+        });
         if (shouldHold({ snapshot, current: live.current })) {
-          setHeld({ result, brief });
+          setHeld({ result, brief, urls, reason: "changed" });
           toast("Your prompt or pictures changed while it was writing. The written prompt is waiting for you.");
+        } else if (result.needs_check) {
+          // Auto fails closed: any doubt about a label means Haris looks before it goes in the box.
+          setHeld({ result, brief, urls, reason: "check" });
         } else {
-          applyResult(result, brief);
+          applyResult(result, brief, urls);
         }
       } catch (err) {
         if (id !== requestId.current) return;
@@ -211,7 +240,7 @@ export default function PromptWriterBar({
 
   const onWrite = () => {
     const text = live.current.prompt;
-    if (mode === "stylist" && isAlreadyWritten(text, history.current.written)) {
+    if (mode !== "write" && isAlreadyWritten(text, history.current.written)) {
       toast("This is already a written prompt. Redo for another take, or Undo to change your brief.");
       return;
     }
@@ -275,6 +304,7 @@ export default function PromptWriterBar({
 
   const controlsDisabled = disabled || busy || !!personaBusy;
   const selectedPersona = personas.find((p) => p.id === (personaFace?.id ?? prefs.persona)) || null;
+  const autoStale = target !== "video" && autoPicturesStale({ record: autoRecord, prompt, urls: imageUrls, mode });
   const faceLabel = personaBusy ? `Attaching ${personaBusy}…` : personaFace ? personaFace.name : "Face: none";
 
   return (
@@ -289,9 +319,14 @@ export default function PromptWriterBar({
               Stylist
             </PromptSegmentOption>
           )}
+          {target !== "video" && (
+            <PromptSegmentOption selected={mode === "auto"} onClick={() => updatePrefs({ mode: "auto" })} disabled={controlsDisabled}>
+              {AUTO_MODE_LABEL}
+            </PromptSegmentOption>
+          )}
         </PromptSegmentedControl>
 
-        {mode === "stylist" && personas.length > 0 && (
+        {mode !== "write" && personas.length > 0 && (
           <div className="relative">
             <button
               type="button"
@@ -399,18 +434,44 @@ export default function PromptWriterBar({
         {mode === "stylist" && (
           <p className="text-xs text-white/40">{personaBusy ? `Attaching ${personaBusy}…` : personaFace ? faceHint(personaFace.name) : STYLIST_HINT}</p>
         )}
+        {mode === "auto" && (
+          <p className="text-xs text-white/40">
+            {personaBusy ? `Attaching ${personaBusy}…` : autoHint(imageUrls.length, personaFace?.name, facePictureFor(personaFace, imageUrls))}
+          </p>
+        )}
+        {autoStale && <p className="text-xs font-semibold text-amber-300">{AUTO_STALE}</p>}
         {loadError && <p className="text-xs text-amber-300/80">{loadError}</p>}
 
         {held && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#22d3ee]/20 bg-[#22d3ee]/5 px-3 py-2 text-xs text-white/70">
-            <span>A written prompt is ready, but your prompt or pictures changed meanwhile.</span>
-            <button type="button" onClick={() => applyResult(held.result, held.brief)} className="font-semibold text-[#22d3ee] hover:underline">
+            <span>
+              {held.reason === "check"
+                ? "A written prompt is ready. Check the picture labels and warnings below before using it."
+                : "A written prompt is ready, but your prompt or pictures changed meanwhile."}
+            </span>
+            <button type="button" onClick={() => applyResult(held.result, held.brief, held.urls)} className="font-semibold text-[#22d3ee] hover:underline">
               Apply written prompt
             </button>
             <button type="button" onClick={() => setHeld(null)} className="text-white/40 hover:text-white/70">
               Dismiss
             </button>
           </div>
+        )}
+
+        {status?.strip?.length > 0 && (
+          <ul className="flex flex-wrap gap-x-3 gap-y-1 text-xs" aria-label="Picture labels">
+            {status.strip.map((p) => (
+              <li key={p.n} className={`flex items-center gap-1.5 ${p.unknown ? "text-amber-300" : "text-white/60"}`}>
+                {p.url ? (
+                  <img src={p.url} alt="" className={`h-7 w-7 rounded object-cover ${p.unknown ? "ring-1 ring-amber-300" : ""}`} />
+                ) : (
+                  <span className="h-7 w-7 rounded bg-white/10" />
+                )}
+                <span className="font-semibold">{p.n}</span>
+                <span>{p.label}</span>
+              </li>
+            ))}
+          </ul>
         )}
 
         {status?.warnings?.length > 0 && (

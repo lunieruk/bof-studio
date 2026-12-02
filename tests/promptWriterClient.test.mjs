@@ -121,3 +121,55 @@ test('withFace: swaps the old face for the new one at index 0; None removes it',
   assert.deepEqual(withFace(['old', 'p'], 'old', null), ['p']);
   assert.deepEqual(withFace(['p', 'new'], 'old', 'new'), ['new', 'p']);
 });
+
+// ---------- Auto ----------
+import {
+  AUTO_MODE_LABEL, labelsStale, autoPicturesStale, loadAutoLabels, saveAutoLabels, pictureStrip, AUTO_LABELS_KEY,
+} from '../packages/studio/src/promptWriter.js';
+
+const memStore = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
+
+test('Auto: prefs accept auto; the label is one constant', () => {
+  const storage = memStore();
+  savePrefs(storage, { mode: 'auto', writerKey: null });
+  assert.equal(loadPrefs(storage).mode, 'auto');
+  assert.equal(AUTO_MODE_LABEL, 'Auto');
+});
+
+test('Auto: labelsStale compares by value, not identity', () => {
+  assert.equal(labelsStale(['a', 'b'], ['a', 'b'].slice()), false);
+  assert.equal(labelsStale(['a', 'b'], ['b', 'a']), true);
+  assert.equal(labelsStale(['a', 'b'], ['a']), true);
+  assert.equal(labelsStale(null, ['a']), false);
+});
+
+test('Auto: stale warning only while the box holds @image_ numbers; no stored list in Auto counts as stale', () => {
+  const rec = { urls: ['a', 'b'] };
+  assert.equal(autoPicturesStale({ record: rec, prompt: 'Use @image_1', urls: ['a', 'b'], mode: 'auto' }), false);
+  assert.equal(autoPicturesStale({ record: rec, prompt: 'Use @image_1', urls: ['a', 'c'], mode: 'auto' }), true);
+  assert.equal(autoPicturesStale({ record: rec, prompt: 'my brief', urls: ['a', 'c'], mode: 'auto' }), false);
+  assert.equal(autoPicturesStale({ record: null, prompt: 'Use @image_1', urls: ['a'], mode: 'auto' }), true);
+  assert.equal(autoPicturesStale({ record: null, prompt: 'Use @image_1', urls: ['a'], mode: 'write' }), false);
+});
+
+test('Auto: the labelled picture list survives a reload and tolerates junk', () => {
+  const storage = memStore();
+  saveAutoLabels(storage, { urls: ['a', 'b'] });
+  assert.deepEqual(loadAutoLabels(storage), { urls: ['a', 'b'] });
+  saveAutoLabels(storage, null);
+  assert.equal(loadAutoLabels(storage), null);
+  storage.setItem(AUTO_LABELS_KEY, '{bad');
+  assert.equal(loadAutoLabels(storage), null);
+  storage.setItem(AUTO_LABELS_KEY, JSON.stringify({ urls: [1] }));
+  assert.equal(loadAutoLabels(storage), null);
+  assert.equal(loadAutoLabels(null), null);
+});
+
+test('Auto: pictureStrip pairs each label with its link; unknown is flagged', () => {
+  const strip = pictureStrip([{ n: 1, role: 'face', label: "Chelsea's face" }, { n: 2, role: 'unknown', label: 'not identified' }], ['u1', 'u2']);
+  assert.deepEqual(strip, [
+    { n: 1, label: "Chelsea's face", role: 'face', url: 'u1', unknown: false },
+    { n: 2, label: 'not identified', role: 'unknown', url: 'u2', unknown: true },
+  ]);
+  assert.deepEqual(pictureStrip(null, []), []);
+});
