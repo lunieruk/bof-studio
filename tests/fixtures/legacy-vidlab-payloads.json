@@ -1,0 +1,359 @@
+{
+  "nano-banana-pro/rich": {
+    "model": "nano-banana-pro",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "2k",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ]
+    },
+    "max_cost_usd": 3
+  },
+  "nano-banana-pro/minimal": {
+    "model": "nano-banana-pro",
+    "input": {
+      "prompt": "p"
+    },
+    "max_cost_usd": 3
+  },
+  "nano-banana-pro-edit/rich": {
+    "model": "nano-banana-pro",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "2k",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ]
+    },
+    "max_cost_usd": 3
+  },
+  "nano-banana-pro-edit/minimal": {
+    "model": "nano-banana-pro",
+    "input": {
+      "prompt": "p"
+    },
+    "max_cost_usd": 3
+  },
+  "nano-banana-2/rich": {
+    "model": "nano-banana-2",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "2k",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ]
+    },
+    "max_cost_usd": 3
+  },
+  "nano-banana-2/minimal": {
+    "model": "nano-banana-2",
+    "input": {
+      "prompt": "p"
+    },
+    "max_cost_usd": 3
+  },
+  "nano-banana-2-edit/rich": {
+    "model": "nano-banana-2",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "2k",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ]
+    },
+    "max_cost_usd": 3
+  },
+  "nano-banana-2-edit/minimal": {
+    "model": "nano-banana-2",
+    "input": {
+      "prompt": "p"
+    },
+    "max_cost_usd": 3
+  },
+  "nano-banana-2-1/rich": {
+    "model": "nano-banana-2.1",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "2k",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ]
+    },
+    "max_cost_usd": 3
+  },
+  "nano-banana-2-1/minimal": {
+    "model": "nano-banana-2.1",
+    "input": {
+      "prompt": "p"
+    },
+    "max_cost_usd": 3
+  },
+  "nano-banana-2-1-edit/rich": {
+    "model": "nano-banana-2.1",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "2k",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ]
+    },
+    "max_cost_usd": 3
+  },
+  "nano-banana-2-1-edit/minimal": {
+    "model": "nano-banana-2.1",
+    "input": {
+      "prompt": "p"
+    },
+    "max_cost_usd": 3
+  },
+  "seedream-5.5/rich": {
+    "model": "seedream-5.5",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "2k",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ]
+    },
+    "max_cost_usd": 3
+  },
+  "seedream-5.5/minimal": {
+    "model": "seedream-5.5",
+    "input": {
+      "prompt": "p"
+    },
+    "max_cost_usd": 3
+  },
+  "gpt-image-2-text-to-image/rich": {
+    "model": "gpt-image-2",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "2k",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ]
+    },
+    "max_cost_usd": 3
+  },
+  "gpt-image-2-text-to-image/minimal": {
+    "model": "gpt-image-2",
+    "input": {
+      "prompt": "p"
+    },
+    "max_cost_usd": 3
+  },
+  "gpt-image-2-image-to-image/rich": {
+    "model": "gpt-image-2",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "2k",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ]
+    },
+    "max_cost_usd": 3
+  },
+  "gpt-image-2-image-to-image/minimal": {
+    "model": "gpt-image-2",
+    "input": {
+      "prompt": "p"
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-text-to-video/rich": {
+    "model": "seedance-2.0",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "720p",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ],
+      "duration": 6,
+      "seed": 7
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-text-to-video/minimal": {
+    "model": "seedance-2.0",
+    "input": {
+      "prompt": "p",
+      "resolution": "720p"
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-image-to-video/rich": {
+    "model": "seedance-2.0",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "720p",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ],
+      "duration": 6,
+      "seed": 7
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-image-to-video/minimal": {
+    "model": "seedance-2.0",
+    "input": {
+      "prompt": "p",
+      "resolution": "720p"
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-omni-reference-no-video/rich": {
+    "model": "seedance-2.0",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "720p",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ],
+      "duration": 6,
+      "seed": 7
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-omni-reference-no-video/minimal": {
+    "model": "seedance-2.0",
+    "input": {
+      "prompt": "p",
+      "resolution": "720p"
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-text-to-video-fast/rich": {
+    "model": "seedance-2.0-fast",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "720p",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ],
+      "duration": 6,
+      "seed": 7
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-text-to-video-fast/minimal": {
+    "model": "seedance-2.0-fast",
+    "input": {
+      "prompt": "p",
+      "resolution": "720p"
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-image-to-video-fast/rich": {
+    "model": "seedance-2.0-fast",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "720p",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ],
+      "duration": 6,
+      "seed": 7
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-image-to-video-fast/minimal": {
+    "model": "seedance-2.0-fast",
+    "input": {
+      "prompt": "p",
+      "resolution": "720p"
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-mini-text-to-video/rich": {
+    "model": "seedance-2.0-mini",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "720p",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ],
+      "duration": 6,
+      "seed": 7
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-mini-text-to-video/minimal": {
+    "model": "seedance-2.0-mini",
+    "input": {
+      "prompt": "p",
+      "resolution": "720p"
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-mini-omni-reference/rich": {
+    "model": "seedance-2.0-mini",
+    "input": {
+      "prompt": "p",
+      "aspect_ratio": "9:16",
+      "resolution": "720p",
+      "images": [
+        "https://x/a.png",
+        "https://x/b.png",
+        "https://x/c.png"
+      ],
+      "duration": 6,
+      "seed": 7
+    },
+    "max_cost_usd": 3
+  },
+  "seedance-2-mini-omni-reference/minimal": {
+    "model": "seedance-2.0-mini",
+    "input": {
+      "prompt": "p",
+      "resolution": "720p"
+    },
+    "max_cost_usd": 3
+  }
+}

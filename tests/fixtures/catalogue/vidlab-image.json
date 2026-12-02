@@ -1,0 +1,354 @@
+{
+ "object": "list",
+ "data": [
+  {
+   "id": "ugc-image-1",
+   "name": "VidLab-Image 1.5",
+   "maker": "VidLab",
+   "kind": "image",
+   "unit": "per_image",
+   "description": "Our own model for realistic phone-shot UGC people.",
+   "prices": {
+    "*": 0.09
+   },
+   "params": {
+    "prompt": {
+     "required": true,
+     "max": 2000
+    },
+    "images": {
+     "max": 16,
+     "file": {
+      "types": [
+       "image/jpeg",
+       "image/png",
+       "image/webp"
+      ],
+      "mb": 20
+     }
+    },
+    "extra": {
+     "keys": [
+      "mode",
+      "image_roles"
+     ]
+    },
+    "aspect_ratio": {
+     "values": [
+      "9:16",
+      "16:9",
+      "1:1",
+      "4:3",
+      "3:4",
+      "2:3",
+      "3:2"
+     ]
+    }
+   },
+   "media": {
+    "still": "/open/models/ugc-image-1.webp"
+   },
+   "featured": true,
+   "routes": 1,
+   "status": "operational"
+  },
+  {
+   "id": "seedream-5.5",
+   "name": "Seedream 5.5",
+   "maker": "ByteDance",
+   "kind": "image",
+   "unit": "per_image",
+   "description": "ByteDance's Seedream 5.5: cartoons, animation and 3D-animated characters, and editing a picture you send, with up to 10 input pictures, up to 2K.",
+   "prices": {
+    "1k": 0.0192,
+    "1.5k": 0.0192,
+    "2k": 0.0336
+   },
+   "picture_prices": {
+    "1k": 0.0077,
+    "1.5k": 0.0077,
+    "2k": 0.0077
+   },
+   "params": {
+    "resolution": {
+     "values": [
+      "1k",
+      "1.5k",
+      "2k"
+     ]
+    },
+    "prompt": {
+     "required": true
+    },
+    "images": {
+     "max": 10
+    },
+    "aspect_ratio": {
+     "values": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "16:9",
+      "9:16",
+      "3:2",
+      "2:3",
+      "21:9",
+      "2:1",
+      "1:2"
+     ]
+    },
+    "n": {
+     "min": 1,
+     "max": 1
+    }
+   },
+   "featured": false,
+   "routes": 1,
+   "status": "operational"
+  },
+  {
+   "id": "nano-banana-pro",
+   "name": "Nano Banana Pro",
+   "maker": "Google",
+   "kind": "image",
+   "unit": "per_image",
+   "description": "Generates and edits images \u00b7 up to 4K \u00b7 up to 4 per request",
+   "prices": {
+    "1k": 0.04,
+    "2k": 0.04,
+    "4k": 0.08
+   },
+   "params": {
+    "resolution": {
+     "values": [
+      "1k",
+      "2k",
+      "4k"
+     ]
+    },
+    "prompt": {
+     "required": true
+    },
+    "images": {
+     "max": 14
+    },
+    "aspect_ratio": {
+     "values": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3"
+     ]
+    },
+    "n": {
+     "min": 1,
+     "max": 4
+    }
+   },
+   "media": {
+    "still": "/open/playground/nano-banana-pro.webp"
+   },
+   "featured": true,
+   "save_pct": 73,
+   "offer": {
+    "variant": "1k",
+    "price_usd": 0.04,
+    "market_usd": 0.15,
+    "pct": 73,
+    "checked": "2026-11-01"
+   },
+   "routes": 2,
+   "status": "operational"
+  },
+  {
+   "id": "nano-banana-2",
+   "name": "Nano Banana 2",
+   "maker": "Google",
+   "kind": "image",
+   "unit": "per_image",
+   "description": "Google's Nano Banana 2: text to image and image editing, up to 4K.",
+   "prices": {
+    "0.5k": 0.07,
+    "1k": 0.03,
+    "2k": 0.03,
+    "4k": 0.04
+   },
+   "params": {
+    "resolution": {
+     "values": [
+      "0.5k",
+      "1k",
+      "2k",
+      "4k"
+     ]
+    },
+    "prompt": {
+     "required": true
+    },
+    "images": {
+     "max": 14
+    },
+    "aspect_ratio": {
+     "values": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3"
+     ]
+    },
+    "n": {
+     "min": 1,
+     "max": 4
+    }
+   },
+   "media": {
+    "still": "/open/playground/seedance-2.5.webp"
+   },
+   "featured": false,
+   "offer": {
+    "variant": "1k",
+    "price_usd": 0.03,
+    "market_usd": 0.08,
+    "pct": 62,
+    "checked": "2026-11-01"
+   },
+   "limits": [
+    {
+     "when": {
+      "n": {
+       "min": 2
+      }
+     },
+     "then": {
+      "resolution": [
+       "1k",
+       "2k",
+       "4k"
+      ]
+     },
+     "message": "More than one image per call needs resolution 1k, 2k, 4k. At 0.5k, send n = 1."
+    }
+   ],
+   "routes": 2,
+   "status": "operational"
+  },
+  {
+   "id": "gpt-image-2",
+   "name": "GPT Image 2",
+   "maker": "OpenAI",
+   "kind": "image",
+   "unit": "per_image",
+   "description": "OpenAI's GPT Image 2: text to image and image editing, up to 4K.",
+   "prices": {
+    "1k": 0.03,
+    "2k": 0.03,
+    "4k": 0.03
+   },
+   "params": {
+    "resolution": {
+     "values": [
+      "1k",
+      "2k",
+      "4k"
+     ]
+    },
+    "prompt": {
+     "required": true
+    },
+    "images": {
+     "max": 16
+    },
+    "aspect_ratio": {
+     "values": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3"
+     ]
+    },
+    "n": {
+     "min": 1,
+     "max": 4
+    }
+   },
+   "media": {
+    "still": "/open/playground/kling-4.webp"
+   },
+   "featured": false,
+   "offer": {
+    "variant": "1k",
+    "price_usd": 0.03,
+    "market_usd": 0.145,
+    "pct": 79
+   },
+   "routes": 2,
+   "status": "operational"
+  },
+  {
+   "id": "nano-banana-2.1",
+   "name": "Nano Banana 2.1",
+   "maker": "Google",
+   "kind": "image",
+   "unit": "per_image",
+   "description": "Google's Nano Banana 2.1: text to image and image editing, up to 4K.",
+   "prices": {
+    "1k": 0.03,
+    "2k": 0.03,
+    "4k": 0.04
+   },
+   "params": {
+    "resolution": {
+     "values": [
+      "1k",
+      "2k",
+      "4k"
+     ]
+    },
+    "prompt": {
+     "required": true
+    },
+    "images": {
+     "max": 14
+    },
+    "aspect_ratio": {
+     "values": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3"
+     ]
+    },
+    "n": {
+     "min": 1,
+     "max": 4
+    }
+   },
+   "media": {
+    "still": "/open/models/flux-kontext-max.webp"
+   },
+   "featured": false,
+   "save_pct": 25,
+   "offer": {
+    "variant": "1k",
+    "price_usd": 0.03,
+    "market_usd": 0.04,
+    "pct": 25,
+    "checked": "2026-11-02"
+   },
+   "routes": 2,
+   "status": "operational"
+  }
+ ]
+}

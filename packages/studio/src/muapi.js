@@ -6,6 +6,7 @@ import {
 import { buildImageSizePayload } from './imageSizing.js';
 import { buildImageInputPayload, getImageInputValidationError, normalizePrimaryImageUrls } from './imageInputContracts.js';
 import { pollForGenerationResult } from './utils/generationLifecycle.js';
+import { pollAttemptsFor } from './catalogueAdapter.js';
 import { getModelMediaCapabilities, mapReferenceParams } from './modelCapabilities.js';
 import { buildSupplementalInputPayload } from './modelParameters.js';
 import { getGroupedVideoConfiguration } from './groupedVideoModels.js';
@@ -102,7 +103,7 @@ export async function generateImage(apiKey, params) {
         payload.image_url = null;
     }
     if (params.seed && params.seed !== -1) payload.seed = params.seed;
-    return submitAndPoll(endpoint, payload, apiKey, params.onRequestId, 60);
+    return submitAndPoll(endpoint, payload, apiKey, params.onRequestId, pollAttemptsFor(endpoint, 60));
 }
 
 export async function generateI2I(apiKey, params) {
@@ -132,7 +133,7 @@ export async function generateI2I(apiKey, params) {
     if (modelInfo?.inputs?.name) {
         payload.name = params.name || modelInfo.inputs.name.default;
     }
-    return submitAndPoll(endpoint, payload, apiKey, params.onRequestId, 60);
+    return submitAndPoll(endpoint, payload, apiKey, params.onRequestId, pollAttemptsFor(endpoint, 60));
 }
 
 export async function decomposeLayers(apiKey, params) {
@@ -221,7 +222,7 @@ export async function processV2V(apiKey, params) {
     if (modelInfo?.hasPrompt && params.prompt) {
         payload.prompt = params.prompt;
     }
-    if (getGroupedVideoConfiguration(modelInfo?.id)) {
+    if (getGroupedVideoConfiguration(modelInfo?.id) || modelInfo?.provider === 'catalogue' || /^(vidlab|wavespeed):/.test(String(endpoint))) {
         for (const field of ['duration', 'aspect_ratio', 'resolution', 'quality']) {
             if (modelInfo.inputs?.[field] && params[field] !== undefined) {
                 payload[field] = params[field];

@@ -12,6 +12,7 @@ import MobileGenerationActions, {
 } from "./MobileGenerationActions.jsx";
 import {
   t2iModels,
+  i2iModels,
   getAspectRatiosForModel,
   getResolutionsForModel,
   getQualityFieldForModel,
@@ -58,6 +59,8 @@ import {
   promptMediaButtonClassName,
 } from "./prompt/PromptComposer.jsx";
 import PromptWriterBar from "./prompt/PromptWriterBar.jsx";
+import CatalogueModelPicker, { useModelCatalogue, LegacyPickerNote } from "./prompt/CatalogueModelPicker.jsx";
+import { registerCatalogueEntry, restoreCatalogueSelection, pendingCatalogueRestore, withPendingSelection, effectiveBatchSize, isCodexModel } from "../catalogueAdapter.js";
 import { faceFirst, withFace } from "../promptWriter.js";
 import en from "../messages/en/imageStudio.json";
 import zh from "../messages/zh/imageStudio.json";
@@ -658,7 +661,7 @@ const PROVIDER_LOGOS = {
 
 const invertLogos = ['openai', 'blackforest', 'runway', 'ideogram', 'lightricks', 'grok'];
 
-function ModelDropdown({ selectedModel, onSelect, onClose, copy }) {
+function LegacyModelDropdown({ selectedModel, onSelect, onClose, copy }) {
   const t = copy.modelDropdown;
   const [search, setSearch] = useState("");
   const selectedEntry = imageModelPickerEntryByVariantId.get(selectedModel);
@@ -941,6 +944,38 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy }) {
   );
 }
 
+// BOF model catalogue: the Magnific-style picker fed by /api/bof/catalogue. If that call fails, or
+// returns nothing, the old static list above is shown instead (rollback: see docs/bof-model-catalogue.md).
+const imageCatalogueTargets = {
+  lists: { t2i: t2iModels, i2i: i2iModels },
+  catalog: imageModelCatalog,
+  entryByVariantId: imageModelPickerEntryByVariantId,
+};
+function pickImageCatalogueEntry(entry) {
+  // Models the studio already knew keep their old controls; any other row is registered on the fly.
+  for (const id of entry.legacyEndpoints || []) {
+    const known = imageModelPickerEntryByVariantId.get(id);
+    if (known) return known;
+  }
+  return registerCatalogueEntry(imageCatalogueTargets, entry);
+}
+
+function ModelDropdown(props) {
+  const cat = useModelCatalogue("image");
+  if (cat.status === "loading") return <div className="text-xs text-white/40 p-6 text-center">Loading models…</div>;
+  if (cat.status !== "ready") return <><LegacyPickerNote status={cat.status} /><LegacyModelDropdown {...props} /></>;
+  return (
+    <CatalogueModelPicker
+      kind="image"
+      data={cat.data}
+      setStars={cat.setStars}
+      selectedModel={props.selectedModel}
+      onClose={props.onClose}
+      onPick={(entry) => props.onSelect(pickImageCatalogueEntry(entry))}
+    />
+  );
+}
+
 // ─── SimpleDropdown ───────────────────────────────────────────────────────────
 
 function SimpleDropdown({ title, options, selected, onSelect, onClose }) {
@@ -991,6 +1026,9 @@ export default function ImageStudio({
   const initialFamily = imageModelCatalog.familyByVariantId.get(t2iModels[0].id);
   const [imageMode, setImageMode] = useState(false); // false=t2i, true=i2i
   const [selectedModelId, setSelectedModelId] = useState(t2iModels[0].id);
+  // A saved catalogue pick waiting for the catalogue to load: { id, snapshot } or null.
+  const catalogueRestoreRef = useRef(null);
+  const modelCatalogue = useModelCatalogue("image");
   const [selectedFamilyId, setSelectedFamilyId] = useState(initialFamily.id);
   const [selectedAr, setSelectedAr] = useState(
     t2iModels[0].inputs?.aspect_ratio?.default || "1:1",
@@ -1095,6 +1133,13 @@ export default function ImageStudio({
             );
           }
         }
+        // A saved catalogue model is not known to the studio until the catalogue has loaded: note it,
+        // keep it in what we save, and apply it after load (see the restore effect below).
+        catalogueRestoreRef.current = pendingCatalogueRestore(
+          data,
+          ["selectedModelId", "selectedFamilyId", "imageMode", "selectedAr", "selectedQuality", "modelParameterValues"],
+          (id) => imageModelCatalog.variantById.has(id),
+        );
         if (data.selectedAr) setSelectedAr(data.selectedAr);
         if (data.selectedQuality) setSelectedQuality(data.selectedQuality);
         if (data.selectedEffect) setSelectedEffect(data.selectedEffect);
@@ -1130,13 +1175,15 @@ export default function ImageStudio({
     const timer = setTimeout(() => {
       try {
         const state = {
-          imageMode,
-          selectedModelId,
-          selectedFamilyId,
-          selectedAr,
-          selectedQuality,
+          ...withPendingSelection(catalogueRestoreRef.current, {
+            imageMode,
+            selectedModelId,
+            selectedFamilyId,
+            selectedAr,
+            selectedQuality,
+            modelParameterValues,
+          }),
           selectedEffect,
-          modelParameterValues,
           prompt,
           uploadedImageUrls,
           persona: personaSel,
@@ -1311,6 +1358,7 @@ export default function ImageStudio({
   }, []);
 
   const applyUserSelectedVariant = useCallback((variant, mode, family) => {
+    catalogueRestoreRef.current = null; // a pick made by hand wins over a saved one still waiting
     if (mode === "t2i") {
       setUploadedImageUrls([]);
     } else {
@@ -1320,6 +1368,21 @@ export default function ImageStudio({
     setSwapImageUrl(null);
     applySelectedVariant(variant, mode, family);
   }, [applySelectedVariant]);
+
+  // ── Restore a saved catalogue model once the catalogue has loaded ────────
+  // (the studio only knows a catalogue row after it is registered; see catalogueAdapter.js)
+  useEffect(() => {
+    const pending = catalogueRestoreRef.current;
+    if (!pending || modelCatalogue.status !== "ready") return;
+    catalogueRestoreRef.current = null;
+    const restored = restoreCatalogueSelection(imageCatalogueTargets, modelCatalogue.data.entries, pending.id);
+    if (!restored) return; // the row is gone from the catalogue: keep the default
+    const saved = pending.snapshot;
+    applySelectedVariant(restored.variant, restored.variant.mode, restored.pickerEntry.family);
+    if (saved.selectedAr) setSelectedAr(saved.selectedAr);
+    if (saved.selectedQuality) setSelectedQuality(saved.selectedQuality);
+    setModelParameterValues(createModelParameterValues(restored.variant.model, saved.modelParameterValues || {}));
+  }, [modelCatalogue.status, modelCatalogue.data, applySelectedVariant]);
 
   // ── Textarea auto-resize ─────────────────────────────────────────────────
   // ── Upload picker callbacks ──────────────────────────────────────────────
@@ -1525,7 +1588,7 @@ export default function ImageStudio({
 
     try {
       const results = await Promise.all(
-        Array.from({ length: batchSize }).map(async () => {
+        Array.from({ length: effectiveBatchSize(selectedModelId, batchSize) }).map(async () => {
           if (imageMode) {
             const genParams = {
               model: selectedModelId,
@@ -1874,7 +1937,7 @@ export default function ImageStudio({
                 {dropdownOpen === "model" && (
                   <PromptPopover
                     onClick={(e) => e.stopPropagation()}
-                    className="w-[calc(100vw-2rem)] md:w-[480px] max-w-md md:max-w-none max-h-[70vh]"
+                    className="w-[calc(100vw-2rem)] md:w-[720px] max-w-md md:max-w-none max-h-[70vh]"
                   >
                     <PromptPopoverHeader>{copy.popovers.model}</PromptPopoverHeader>
                     <ModelDropdown
@@ -2012,18 +2075,23 @@ export default function ImageStudio({
               <div className={promptControlClassName({ compact: true, className: "select-none" })}>
                 <button
                   type="button"
+                  disabled={isCodexModel(selectedModelId)}
                   onClick={() => setBatchSize(prev => Math.max(1, prev - 1))}
-                  className="text-white/40 hover:text-white/80 font-extrabold text-xs transition-colors px-1"
+                  className="text-white/40 hover:text-white/80 font-extrabold text-xs transition-colors px-1 disabled:opacity-30 disabled:cursor-not-allowed"
                 >
                   -
                 </button>
-                <span className="text-xs font-semibold text-white/70 min-w-[24px] text-center">
-                  {batchSize}/4
+                <span
+                  className="text-xs font-semibold text-white/70 min-w-[24px] text-center"
+                  title={isCodexModel(selectedModelId) ? "GPT Image through Codex makes one picture at a time" : undefined}
+                >
+                  {effectiveBatchSize(selectedModelId, batchSize)}/{isCodexModel(selectedModelId) ? 1 : 4}
                 </span>
                 <button
                   type="button"
+                  disabled={isCodexModel(selectedModelId)}
                   onClick={() => setBatchSize(prev => Math.min(4, prev + 1))}
-                  className="text-white/40 hover:text-white/80 font-extrabold text-xs transition-colors px-1"
+                  className="text-white/40 hover:text-white/80 font-extrabold text-xs transition-colors px-1 disabled:opacity-30 disabled:cursor-not-allowed"
                 >
                   +
                 </button>

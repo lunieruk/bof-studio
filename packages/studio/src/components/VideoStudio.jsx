@@ -13,6 +13,8 @@ import MobileGenerationActions, {
 } from "./MobileGenerationActions.jsx";
 import {
   t2vModels,
+  i2vModels,
+  v2vModels,
   getAspectRatiosForVideoModel,
   getDurationsForModel,
   getResolutionsForVideoModel,
@@ -28,6 +30,8 @@ import {
   videoModelMenuEntries as videoModelPickerEntries,
   videoModelMenuEntryByVariantId as videoModelPickerEntryByVariantId,
 } from "../modelFamilies.js";
+import CatalogueModelPicker, { useModelCatalogue, LegacyPickerNote } from "./prompt/CatalogueModelPicker.jsx";
+import { registerCatalogueEntry, restoreCatalogueSelection, pendingCatalogueRestore, withPendingSelection } from "../catalogueAdapter.js";
 import { getSeedanceEndpointResolution, getSeedanceToolConfiguration } from "../seedanceModels.js";
 import { getVeoToolConfiguration } from "../veoModels.js";
 import { getGroupedVideoConfiguration, getGroupedVideoCopyKey, getGroupedVideoVariantOptions } from "../groupedVideoModels.js";
@@ -442,7 +446,7 @@ function seedanceToolLabel(tool, copy, includeAction = false) {
   ].filter(Boolean).join(" · ");
 }
 
-function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
+function LegacyModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
   const [search, setSearch] = useState("");
   const selectedEntry = videoModelPickerEntryByVariantId.get(selectedModel);
   const selectedModelProvider = selectedEntry?.family.provider || "all";
@@ -764,6 +768,39 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
   );
 }
 
+// BOF model catalogue: the Magnific-style picker fed by /api/bof/catalogue. If that call fails, or
+// returns nothing, the old static list is shown instead (rollback: see docs/bof-model-catalogue.md).
+const videoCatalogueTargets = {
+  lists: { t2v: t2vModels, i2v: i2vModels, v2v: v2vModels },
+  catalog: videoModelCatalog,
+  entryByVariantId: videoModelPickerEntryByVariantId,
+};
+function pickVideoCatalogueEntry(entry) {
+  // Models the studio already knew keep their old controls; any other row is registered on the fly.
+  for (const id of entry.legacyEndpoints || []) {
+    const known = videoModelPickerEntryByVariantId.get(id);
+    if (known) return known;
+  }
+  return registerCatalogueEntry(videoCatalogueTargets, entry);
+}
+
+function ModelDropdown(props) {
+  const cat = useModelCatalogue("video");
+  if (cat.status === "loading") return <div className="text-xs text-white/40 p-6 text-center">Loading models…</div>;
+  if (cat.status !== "ready") return <><LegacyPickerNote status={cat.status} /><LegacyModelDropdown {...props} /></>;
+  return (
+    <CatalogueModelPicker
+      kind="video"
+      data={cat.data}
+      setStars={cat.setStars}
+      selectedModel={props.selectedModel}
+      onClose={props.onClose}
+      onPick={(entry) => props.onSelect(pickVideoCatalogueEntry(entry))}
+    />
+  );
+}
+
+
 // ── Control button ────────────────────────────────────────────────────────────
 
 // ── Dropdown panel ─────────────────────────────────────────────────────────────
@@ -799,6 +836,10 @@ export default function VideoStudio({
   const defaultModel = t2vModels[0];
   const defaultFamily = videoModelCatalog.familyByVariantId.get(defaultModel.id);
   const [selectedModel, setSelectedModel] = useState(defaultModel.id);
+  // A saved catalogue pick waiting for the catalogue to load: { id, snapshot } or null.
+  const catalogueRestoreRef = useRef(null);
+  const catalogueAfterRef = useRef(null); // saved ratio / length / resolution to put back once the pick has applied
+  const modelCatalogue = useModelCatalogue("video");
   const [selectedFamilyId, setSelectedFamilyId] = useState(defaultFamily.id);
   const [selectedAr, setSelectedAr] = useState(
     defaultModel.inputs?.aspect_ratio?.default || "16:9",
@@ -1262,6 +1303,7 @@ export default function VideoStudio({
 
   const applyUserSelectedVariant = useCallback(
     (variant, mode, family, workflowId = null) => {
+      catalogueRestoreRef.current = null; // a pick made by hand wins over a saved one still waiting
       if (workflowId) {
         const draftKey = getVideoWorkflowDraftKey(family.id, workflowId);
         const previous = selectionRef.current;
@@ -1340,6 +1382,13 @@ export default function VideoStudio({
             );
           }
         }
+        // A saved catalogue model is unknown to the studio until the catalogue has loaded: note it,
+        // keep it in what we save, and apply it after load (see the restore effect below).
+        catalogueRestoreRef.current = pendingCatalogueRestore(
+          data,
+          ["selectedModel", "selectedFamilyId", "selectedWorkflowId", "imageMode", "v2vMode", "selectedAr", "selectedDuration", "selectedResolution", "selectedQuality", "modelParameterValues"],
+          (id) => videoModelCatalog.variantById.has(id),
+        );
         setImageMode(restoredMode === "i2v");
         setV2vMode(restoredMode === "v2v");
         if (data.selectedAr) setSelectedAr(data.selectedAr);
@@ -1410,23 +1459,53 @@ export default function VideoStudio({
     }
   }, [applyControlsForModel, defaultModel.id]);
 
+  // ── Restore a saved catalogue model once the catalogue has loaded ───────
+  // (the studio only knows a catalogue row after it is registered; see catalogueAdapter.js)
+  useEffect(() => {
+    const pending = catalogueRestoreRef.current;
+    if (!pending || modelCatalogue.status !== "ready") return;
+    catalogueRestoreRef.current = null;
+    const restored = restoreCatalogueSelection(videoCatalogueTargets, modelCatalogue.data.entries, pending.id);
+    if (!restored) return; // the row is gone from the catalogue: keep the default
+    const saved = pending.snapshot;
+    catalogueAfterRef.current = { id: restored.variant.model.id, saved };
+    applySelectedVariant(restored.variant, restored.variant.mode, restored.pickerEntry.family);
+  }, [modelCatalogue.status, modelCatalogue.data, applySelectedVariant]);
+
+  // Choosing a model resets ratio, length and resolution to that model's defaults (in an effect
+  // that runs once the pick has applied); put the saved ones back after that, once.
+  useEffect(() => {
+    const after = catalogueAfterRef.current;
+    if (!after || after.id !== selectedModel) return;
+    catalogueAfterRef.current = null;
+    const { saved } = after;
+    if (saved.selectedAr) setSelectedAr(saved.selectedAr);
+    if (saved.selectedDuration) setSelectedDuration(saved.selectedDuration);
+    if (saved.selectedResolution) setSelectedResolution(saved.selectedResolution);
+    if (saved.selectedQuality) setSelectedQuality(saved.selectedQuality);
+    const model = videoModelCatalog.variantById.get(after.id)?.model;
+    if (model) setModelParameterValues(mergeModelParameterValues(model, saved.modelParameterValues || {}));
+  }, [selectedModel]);
+
   // ── Persistence: Save ────────────────────────────────────────────────────
   useEffect(() => {
     const timer = setTimeout(() => {
       try {
         const state = {
-          imageMode,
-          v2vMode,
-          selectedWorkflowId,
-          selectedModel,
-          selectedFamilyId,
-          selectedAr,
-          selectedDuration,
-          selectedResolution,
-          selectedQuality,
+          ...withPendingSelection(catalogueRestoreRef.current, {
+            imageMode,
+            v2vMode,
+            selectedWorkflowId,
+            selectedModel,
+            selectedFamilyId,
+            selectedAr,
+            selectedDuration,
+            selectedResolution,
+            selectedQuality,
+            modelParameterValues,
+          }),
           selectedEffect,
           selectedVeoSourceId,
-          modelParameterValues,
           uploadedImageUrls,
           uploadedEndImageUrl,
           uploadedVideoUrls,
@@ -2987,7 +3066,7 @@ export default function VideoStudio({
                 {openDropdown === "model" && (
                   <PromptPopover
                     onClick={(e) => e.stopPropagation()}
-                    className="w-[calc(100vw-2rem)] md:w-[480px] max-w-md md:max-w-none max-h-[70vh]"
+                    className="w-[calc(100vw-2rem)] md:w-[720px] max-w-md md:max-w-none max-h-[70vh]"
                     fitViewport={Boolean(groupedConfiguration)}
                     solid={Boolean(groupedConfiguration)}
                   >

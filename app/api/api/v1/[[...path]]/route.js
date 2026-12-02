@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { submit, result, upload, balance, ProviderError } from '../../../../../lib/bof/providers.js';
+import { guardPost } from '../../../../../lib/bof/request-guard.js';
 
 // BOF Studio: this route used to proxy everything to api.muapi.ai.
 // It now answers the studio's Muapi-shaped calls with VidLab (first) and kie.ai (fallback).
@@ -31,6 +32,9 @@ export async function GET(request, { params }) {
 }
 
 export async function POST(request, { params }) {
+    // Every POST here can spend money or write files, so a request from another site is refused first.
+    const blocked = guardPost(request.headers);
+    if (blocked) return NextResponse.json({ detail: blocked.detail, error: blocked.detail }, { status: blocked.status });
     const path = await pathOf(params);
     try {
         let m = /^predictions\/([^/]+)\/result$/.exec(path);
@@ -43,9 +47,13 @@ export async function POST(request, { params }) {
             }
             return NextResponse.json({ url: await upload(file) });
         }
-        if (path.includes('/')) {
+        // Catalogue keys (wavespeed:vendor/model) legitimately contain a slash.
+        if (path.includes('/') && !/^(vidlab|wavespeed|codex):/.test(path)) {
             return NextResponse.json({ detail: `Not available in BOF Studio: ${path}` }, { status: 404 });
         }
+        // A generation: it must be sent as JSON (the studio always does).
+        const notJson = guardPost(request.headers, { json: true });
+        if (notJson) return NextResponse.json({ detail: notJson.detail, error: notJson.detail }, { status: notJson.status });
         const payload = await request.json().catch(() => ({}));
         return NextResponse.json(await submit(path, payload));
     } catch (err) {
