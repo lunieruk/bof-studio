@@ -43,7 +43,7 @@ const good = () => fakeFs({
 });
 
 test('listPersonas: valid entries are listed without the face file name', async () => {
-  assert.deepEqual(await listPersonas({ env, fs: good() }), [{ id: 'ann', name: 'Ann' }]);
+  assert.deepEqual(await listPersonas({ env, fs: good() }), [{ id: 'ann', name: 'Ann', status: 'active', refCount: 1 }]);
 });
 
 test('listPersonas: unset env, missing dir or broken json is an empty list, never a throw', async () => {
@@ -65,7 +65,7 @@ test('listPersonas: bad ids, traversal faces and duplicates are dropped', async 
       { id: 'noname', face: 'a.jpg' },
     ]),
   });
-  assert.deepEqual(await listPersonas({ env, fs }), [{ id: 'ok', name: 'Ok' }]);
+  assert.deepEqual(await listPersonas({ env, fs }), [{ id: 'ok', name: 'Ok', status: 'active', refCount: 1 }]);
 });
 
 test('readPersonaFace: returns the bytes and the type sniffed from them', async () => {
@@ -145,4 +145,81 @@ test('personas.json: a symlink or an over-64KB file gives an empty list and a wa
     console.warn = orig;
   }
   assert.equal(warns.length, 2);
+});
+
+// ---- library delegation (BOF_LIBRARY_DIR) ----
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { listPersonaRefs, readPersonaRef } from '../lib/bof/library/personas.js';
+
+function makeLibrary() {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'lib-personas-'));
+  const put = (id, rec, files = {}) => {
+    mkdirSync(path.join(root, 'personas', id, 'img'), { recursive: true });
+    mkdirSync(path.join(root, 'personas', id, 'thumb'), { recursive: true });
+    writeFileSync(path.join(root, 'personas', id, 'persona.json'), JSON.stringify({ id, ...rec }));
+    for (const [rel, data] of Object.entries(files)) writeFileSync(path.join(root, 'personas', id, rel), data);
+  };
+  return { root, put };
+}
+const PNGISH = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9]);
+
+test('library: lists personas with status and refCount, active first', async () => {
+  const { root, put } = makeLibrary();
+  try {
+    put('zed', { name: 'Zed', status: 'active', refs: [{ id: 'a', kind: 'face', set: 'render', label: 'A' }, { id: 'b', kind: 'body', set: 'pack', label: 'B' }] });
+    put('amy', { name: 'Amy', status: 'retired', refs: [{ id: 'a', kind: 'face', set: 'pack', label: 'A' }] });
+    put('bob', { name: 'Bob', refs: [] });
+    const out = await listPersonas({ env: { BOF_LIBRARY_DIR: root } });
+    assert.deepEqual(out, [
+      { id: 'bob', name: 'Bob', status: 'active', refCount: 0 },
+      { id: 'zed', name: 'Zed', status: 'active', refCount: 2 },
+      { id: 'amy', name: 'Amy', status: 'retired', refCount: 1 },
+    ]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('library: face is the default ref; refs list marks the default; thumb falls back to the image', async () => {
+  const { root, put } = makeLibrary();
+  try {
+    put('zed', { name: 'Zed', defaultRef: 'b', refs: [{ id: 'a', kind: 'face', label: 'A' }, { id: 'b', kind: 'face', label: 'B' }, { id: 'weird', kind: 'nonsense', set: 'x' }] },
+      { 'img/a.jpg': JPEG, 'img/b.jpg': PNGISH, 'thumb/a.jpg': Buffer.from([0xff, 0xd8, 0xff, 7]) });
+    const env = { BOF_LIBRARY_DIR: root };
+    const face = await readPersonaFace('zed', { env });
+    assert.equal(face.mediaType, 'image/png');
+    const refs = await listPersonaRefs('zed', { env });
+    assert.deepEqual(refs.persona, { id: 'zed', name: 'Zed', status: 'active' });
+    assert.deepEqual(refs.refs.map((r) => [r.id, r.isDefault]), [['a', false], ['b', true], ['weird', false]]);
+    assert.equal(refs.refs[2].kind, 'other');
+    assert.equal(refs.refs[2].set, 'pack');
+    assert.equal((await readPersonaRef('zed', 'a', { env, thumb: true })).buffer[3], 7);
+    assert.equal((await readPersonaRef('zed', 'b', { env, thumb: true })).mediaType, 'image/png');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('library: unknown persona, unknown ref, traversal ids and symlinked images are refused', async () => {
+  const { root, put } = makeLibrary();
+  try {
+    put('zed', { name: 'Zed', refs: [{ id: 'a', kind: 'face', label: 'A' }, { id: 'link', kind: 'face', label: 'L' }] }, { 'img/a.jpg': JPEG });
+    writeFileSync(path.join(root, 'secret.jpg'), JPEG);
+    symlinkSync(path.join(root, 'secret.jpg'), path.join(root, 'personas', 'zed', 'img', 'link.jpg'));
+    const env = { BOF_LIBRARY_DIR: root };
+    await assert.rejects(readPersonaRef('nope', 'a', { env }), { status: 404 });
+    await assert.rejects(readPersonaRef('zed', 'missing', { env }), { status: 404 });
+    await assert.rejects(readPersonaRef('zed', '../a', { env }), { status: 404 });
+    await assert.rejects(readPersonaRef('..', 'a', { env }), { status: 404 });
+    await assert.rejects(readPersonaRef('zed', 'link', { env }), { status: 404 });
+    await assert.rejects(listPersonaRefs('Zed', { env }), { status: 404 });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('library: empty or unset library falls back to BOF_PERSONAS_DIR', async () => {
+  const { root } = makeLibrary();
+  try {
+    const out = await listPersonas({ env: { BOF_LIBRARY_DIR: root, BOF_PERSONAS_DIR: DIR }, fs: good() });
+    assert.deepEqual(out, [{ id: 'ann', name: 'Ann', status: 'active', refCount: 1 }]);
+    const face = await readPersonaFace('ann', { env: { BOF_LIBRARY_DIR: root, BOF_PERSONAS_DIR: DIR }, fs: good() });
+    assert.equal(face.mediaType, 'image/jpeg');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
