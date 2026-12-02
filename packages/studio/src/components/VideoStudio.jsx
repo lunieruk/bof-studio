@@ -101,6 +101,9 @@ import {
 } from "./prompt/PromptComposer.jsx";
 import usePromptMenu from "./prompt/usePromptMenu.js";
 import PromptWriterBar from "./prompt/PromptWriterBar.jsx";
+import {
+  ATTACH_EVENT, validateAttachDetail, placeFace, placeRoom, appendPicture, personaPicturePath,
+} from "../libraryAttach.js";
 import en from "../messages/en/videoStudio.json";
 import zh from "../messages/zh/videoStudio.json";
 import { resolveCopy } from "../i18nUtils";
@@ -1619,6 +1622,89 @@ export default function VideoStudio({
     [applySelectedVariant, reconcileReferencesForModel, resolveMediaTarget],
   );
 
+  // ── Library attach (face / ref / product / room) ─────────────────────────
+  // Same slot rules as ImageStudio (libraryAttach.js): face first, room = one slot replaced in
+  // place and otherwise appended, refs/products appended. One upload at a time (VidLab 502s on parallel uploads).
+  const [libraryLabels, setLibraryLabels] = useState({ face: null, room: null }); // { name, url }
+  const libraryLabelsRef = useRef(libraryLabels);
+  libraryLabelsRef.current = libraryLabels;
+  const attachQueueRef = useRef(Promise.resolve());
+  const attachOneRef = useRef(null);
+  attachOneRef.current = async (pic) => {
+    const name = pic.name || pic.role;
+    try {
+      const res = await fetch(
+        pic.role === "face" && pic.personaId ? personaPicturePath(pic.personaId, pic.refId) : pic.src,
+        { cache: "no-store", signal: AbortSignal.timeout(20000) },
+      );
+      if (!res.ok) throw new Error(`Could not load ${name}.`);
+      const blob = await res.blob();
+      const type = blob.type && blob.type.startsWith("image/") ? blob.type : "image/jpeg";
+      const ext = type === "image/png" ? "png" : type === "image/webp" ? "webp" : "jpg";
+      const safe = String(name).replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 40) || "picture";
+      const url = await uploadFile(apiKey, new File([blob], `${safe}.${ext}`, { type }));
+
+      const target = resolveMediaTarget("image");
+      if (!target) {
+        const family = videoModelCatalog.familyById.get(selectionRef.current.selectedFamilyId);
+        toast.error(`${family.name} does not support picture references.`);
+        return;
+      }
+      const wf = selectionRef.current.selectedWorkflowId
+        ? getVideoWorkflowMediaConfig(target.variant.model, selectionRef.current.selectedWorkflowId)
+        : null;
+      const limit = wf ? wf.imageLimit : getModelMediaCapabilities(target.variant.model).image.maxItems;
+      const labels = libraryLabelsRef.current;
+      // Switch to a picture-capable model when needed (this also appends the picture), then arrange the slots.
+      applyReferenceUrls("image", [url], target);
+      let overflow = false;
+      setUploadedImageUrls((cur) => {
+        const base = cur.filter((u) => u !== url);
+        let next;
+        if (pic.role === "face") next = placeFace(base, labels.face?.url, url);
+        else if (pic.role === "room") {
+          const placed = placeRoom(base, labels.room?.url, url, limit);
+          overflow = placed.overflow;
+          next = placed.urls;
+        } else {
+          const placed = appendPicture(base, url, limit);
+          overflow = placed.overflow;
+          next = placed.urls;
+        }
+        if (next.length > limit) {
+          overflow = true;
+          next = next.slice(0, limit);
+        }
+        return next;
+      });
+      if (pic.role === "face") setLibraryLabels((l) => ({ ...l, face: { name, url } }));
+      if (pic.role === "room") setLibraryLabels((l) => ({ ...l, room: { name, url } }));
+      if (overflow) toast.error(`This model holds ${limit} pictures, so some were not attached.`);
+    } catch (err) {
+      const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
+      toast.error(timedOut ? `Loading "${name}" took too long. Try again.` : err?.message || `Could not attach "${name}".`);
+    }
+  };
+  useEffect(() => {
+    const onAttach = (event) => {
+      const checked = validateAttachDetail(event?.detail, "video");
+      if (!checked.ok) return;
+      attachQueueRef.current = attachQueueRef.current.then(async () => {
+        for (const pic of checked.pictures) await attachOneRef.current(pic);
+      });
+    };
+    window.addEventListener(ATTACH_EVENT, onAttach);
+    return () => window.removeEventListener(ATTACH_EVENT, onAttach);
+  }, []);
+  // Badges follow their thumbnail: if the picture is removed, its label goes too.
+  useEffect(() => {
+    setLibraryLabels((l) => {
+      const face = l.face && uploadedImageUrls.includes(l.face.url) ? l.face : null;
+      const room = l.room && uploadedImageUrls.includes(l.room.url) ? l.room : null;
+      return face === l.face && room === l.room ? l : { face, room };
+    });
+  }, [uploadedImageUrls]);
+
   const handleDrawReference = useCallback(
     (entry) => {
       if (!selectedWorkflowId) {
@@ -2840,9 +2926,13 @@ export default function VideoStudio({
                   index={index}
                   onRemove={removeImageAtIndex}
                   label={
-                    uploadedImageUrls.length > 1
-                      ? `${copy.media.image} · ${index + 1}`
-                      : copy.media.image
+                    libraryLabels.room?.url === url
+                      ? `Room: ${libraryLabels.room.name}`
+                      : libraryLabels.face?.url === url
+                        ? libraryLabels.face.name
+                        : uploadedImageUrls.length > 1
+                          ? `${copy.media.image} · ${index + 1}`
+                          : copy.media.image
                   }
                 />
               ))}
