@@ -16,6 +16,7 @@ const wsGeneration = () => fx('wavespeed-list.json').data.filter((m) => GENERATI
 function make(over = {}) {
   let t = 1_000;
   return createCatalogue({
+    env: { BOF_WAVESPEED_INCLUDE: "*", ...(over.env || {}) },
     fetchJson: async (u) => (u.includes('kind=image') ? fx('vidlab-image.json') : fx('vidlab-video.json')),
     wavespeed: { listModels: async () => wsGeneration() },
     hasWavespeedKey: true,
@@ -234,4 +235,16 @@ test('a dead VidLab with a last good copy is NOT degraded (it still has models)'
   await cat.getCatalogue();
   down = true; t += 11 * 60 * 1000;
   assert.equal((await cat.getCatalogue()).degraded, false);
+});
+
+test('WaveSpeed list is trimmed to SCAIL + Seedream by default (Haris, 2 Dec); * lists all', async () => {
+  const { normaliseWavespeed, parseWavespeedInclude } = await import('../lib/bof/catalogue/wavespeed.js');
+  const schema = { api_schemas: [{ request_schema: { properties: { prompt: { type: 'string' } }, required: ['prompt'] } }] };
+  const models = ['bytedance/seedream-v5.5', 'bytedance/seedance-2.5/text-to-video', 'acme/pix-1/text-to-image'].map((id) => ({ model_id: id, type: id.includes('video') ? 'text-to-video' : 'text-to-image', base_price: 0.05, description: '', api_schema: schema }));
+  const keys = (inc) => normaliseWavespeed(models, { include: inc }).map((r) => r.entry.key).sort();
+  const def = keys(parseWavespeedInclude(undefined));
+  assert.ok(def.includes('wavespeed:bytedance/seedream-v5.5'));
+  assert.ok(def.includes('wavespeed:wavespeed-ai/scail') && def.includes('wavespeed:wavespeed-ai/scail-2'));
+  assert.ok(!def.some((k) => k.includes('seedance') || k.includes('pix-1')));
+  assert.equal(keys(parseWavespeedInclude('*')).length, 5);
 });
