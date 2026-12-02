@@ -211,3 +211,59 @@ test('fix 7: only an image-target result changes the saved Auto record; video wr
   assert.equal(autoRecordAfterApply({ mode: 'stylist', target: 'image' }, ['a'], null), null);
   assert.deepEqual(autoRecordAfterApply({ mode: 'auto', target: 'image' }, ['a', 'b'], { id: 'chelsea', n: 1 }), { urls: ['a', 'b'], face: { id: 'chelsea', n: 1 } });
 });
+
+// ---------- Change it ----------
+import { loadConvo, saveConvo, changeRequestBody, describeChanged, convoMatches, CONVO_KEY } from '../packages/studio/src/promptWriter.js';
+
+const convoStore = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), m }; };
+
+test('convo: save, load, clear; junk and missing fields are dropped', () => {
+  const st = convoStore();
+  assert.equal(loadConvo(st), null);
+  saveConvo(st, { brief: 'cream hoodie', changes: ['hood up', 7], written: 'P', target: 'image' });
+  assert.deepEqual(loadConvo(st), { brief: 'cream hoodie', changes: ['hood up'], written: 'P', target: 'image' });
+  saveConvo(st, null);
+  assert.equal(loadConvo(st), null);
+  st.setItem(`${CONVO_KEY}:image`, '{bad');
+  assert.equal(loadConvo(st), null);
+  st.setItem(`${CONVO_KEY}:image`, JSON.stringify({ brief: 'x' }));
+  assert.equal(loadConvo(st), null);
+});
+
+test('changeRequestBody sends the prompt as it is now and the ask, with the same writer and pictures', () => {
+  const b = changeRequestBody({ mode: 'auto', target: 'image', writer: { id: 'claude-sub', model: 'm' }, brief: 'b', urls: ['u1'], modelName: 'GPT Image', prompt: 'P', ask: 'hood up' });
+  assert.deepEqual(b, { mode: 'auto', target: 'image', writer: 'claude-sub', model: 'm', brief: 'b', image_urls: ['u1'], model_name: 'GPT Image', change: { prompt: 'P', ask: 'hood up' } });
+});
+
+test('describeChanged', () => {
+  assert.equal(describeChanged(null), null);
+  assert.equal(describeChanged({ added: [], more: 0, removed: 0 }), null);
+  assert.equal(describeChanged({ added: ['Hood up.'], more: 0, removed: 1 }), 'Now: Hood up. (1 line removed)');
+  assert.equal(describeChanged({ added: ['A.', 'B.'], more: 2, removed: 0 }), 'Now: A. B. (+2 more)');
+});
+
+test('convo is kept per bar: a video write never wipes the image conversation', () => {
+  const st = convoStore();
+  saveConvo(st, { brief: 'img', changes: [], written: 'I', target: 'image' });
+  saveConvo(st, { brief: 'vid', changes: [], written: 'V', target: 'video' });
+  assert.equal(loadConvo(st, 'image').brief, 'img');
+  assert.equal(loadConvo(st, 'video').brief, 'vid');
+  saveConvo(st, null, 'video');
+  assert.equal(loadConvo(st, 'image').brief, 'img');
+});
+
+test('convoMatches: exact or mostly kept counts; an unrelated prompt does not', () => {
+  const c = { written: 'She wears a cream hoodie. Hood down. White earmuffs. Gold hoops.' };
+  assert.equal(convoMatches(c, c.written), true);
+  assert.equal(convoMatches(c, 'She wears a cream hoodie. Hood up. White earmuffs. Gold hoops.'), true);
+  assert.equal(convoMatches(c, 'A man walks a dog in the park. Sunny.'), false);
+  assert.equal(convoMatches(c, ''), false);
+  assert.equal(convoMatches(null, 'x'), false);
+  // Codex PW-5: keeping one of two old sentences inside a long new prompt is a new prompt, not this conversation.
+  const two = { written: 'She wears a cream hoodie. Gold hoops.' };
+  assert.equal(convoMatches(two, 'She wears a cream hoodie. A man walks a dog. It is sunny. A red car passes. Rain later.'), false);
+  assert.equal(convoMatches(two, 'She wears a cream hoodie. Silver hoops.'), true);
+  // Codex NEW-1: repeats count, so repeating a kept sentence cannot pad out a mostly new prompt.
+  const rep = { written: 'Keep this. Drop this.' };
+  assert.equal(convoMatches(rep, 'Keep this. Keep this. Keep this. New one. New two. New three.'), false);
+});
