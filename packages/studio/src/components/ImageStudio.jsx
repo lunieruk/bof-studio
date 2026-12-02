@@ -62,6 +62,11 @@ import PromptWriterBar from "./prompt/PromptWriterBar.jsx";
 import CatalogueModelPicker, { useModelCatalogue, LegacyPickerNote } from "./prompt/CatalogueModelPicker.jsx";
 import { registerCatalogueEntry, restoreCatalogueSelection, pendingCatalogueRestore, withPendingSelection, effectiveBatchSize, isCodexModel } from "../catalogueAdapter.js";
 import { faceFirst, withFace } from "../promptWriter.js";
+import RoomPicker from "./library/RoomPicker.jsx";
+import {
+  ATTACH_EVENT, validateAttachDetail, placeRoom, removeRoom, appendPicture,
+  personaPicturePath, roomBodyFromResult,
+} from "../libraryAttach.js";
 import en from "../messages/en/imageStudio.json";
 import zh from "../messages/zh/imageStudio.json";
 import { resolveCopy } from "../i18nUtils";
@@ -1059,6 +1064,13 @@ export default function ImageStudio({
   const uploadedUrlsRef = useRef([]);
   uploadedUrlsRef.current = uploadedImageUrls;
   const personaRestoreRef = useRef(null); // { id, name } saved before a reload, re-attached once on mount
+  // Library room: ONE slot in the picture list. roomSel = { id, name, url } (url = VidLab link of the
+  // uploaded room picture); roomBusy = its name while uploading. See libraryAttach.js placeRoom.
+  const [roomSel, setRoomSel] = useState(null);
+  const [roomBusy, setRoomBusy] = useState(null);
+  const roomSelRef = useRef(null);
+  roomSelRef.current = roomSel;
+  const attachQueueRef = useRef(Promise.resolve()); // Library attaches run one at a time (VidLab 502s on parallel uploads)
   const promptRef = useRef("");
   promptRef.current = prompt;
   const [swapImageUrl, setSwapImageUrl] = useState(null);
@@ -1429,7 +1441,7 @@ export default function ImageStudio({
   // link can never expire), and put it first in the list through the same path as an upload.
   // None (or a failure) removes her face thumbnail.
   const handlePersonaChange = useCallback(
-    async (persona, { restoring = false } = {}) => {
+    async (persona, { restoring = false, refId = null } = {}) => {
       const pick = ++personaPickId.current;
       const old = personaFaceRef.current;
       const dropOld = () => {
@@ -1450,7 +1462,7 @@ export default function ImageStudio({
       setPersonaSel({ id: persona.id, name: persona.name });
       setPersonaBusy(persona.name);
       try {
-        const res = await fetch(`/api/bof/personas/${encodeURIComponent(persona.id)}/face`, {
+        const res = await fetch(personaPicturePath(persona.id, refId), {
           cache: "no-store",
           signal: AbortSignal.timeout(20000),
         });
@@ -1495,6 +1507,158 @@ export default function ImageStudio({
     personaRestoreRef.current = null;
     handlePersonaChange(saved, { restoring: true });
   }, [handlePersonaChange]);
+
+  // ── Library attach (face / ref / product / room) ─────────────────────────
+  // Fetch a same-server picture and upload it fresh to VidLab, returning the VidLab URL.
+  const fetchAndUpload = useCallback(
+    async (src, name) => {
+      const res = await fetch(src, { cache: "no-store", signal: AbortSignal.timeout(20000) });
+      if (!res.ok) throw new Error(`Could not load ${name}.`);
+      const blob = await res.blob();
+      const type = blob.type && blob.type.startsWith("image/") ? blob.type : "image/jpeg";
+      const ext = type === "image/png" ? "png" : type === "image/webp" ? "webp" : "jpg";
+      const safe = String(name || "picture").replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 40) || "picture";
+      return uploadFile(apiKey, new File([blob], `${safe}.${ext}`, { type }));
+    },
+    [apiKey],
+  );
+
+  const roomLimit = () => (referenceVariant ? referenceImageLimit : Infinity);
+
+  // Room: single slot. First room is appended last; a new room replaces it at the same index so the
+  // other @image numbers do not move.
+  const attachRoom = useCallback(
+    async (pic) => {
+      const name = pic.name || "room";
+      const old = roomSelRef.current;
+      if (!old && referenceVariant && uploadedUrlsRef.current.length >= referenceImageLimit) {
+        toast.error(`This model has no room for another picture, so "${name}" was not attached.`);
+        return;
+      }
+      setRoomBusy(name);
+      try {
+        const url = await fetchAndUpload(pic.src, name);
+        const current = uploadedUrlsRef.current;
+        const placed = placeRoom(current, roomSelRef.current?.url, url, roomLimit());
+        if (placed.overflow) throw new Error(`This model has no room for another picture, so "${name}" was not attached.`);
+        if (!handleUploadSelect({ urls: placed.urls })) throw new Error(`Could not attach room "${name}" to this model.`);
+        setRoomSel({ id: pic.roomId || null, name, url });
+      } catch (err) {
+        const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
+        toast.error(timedOut ? `Loading room "${name}" took too long. Try again.` : err?.message || `Could not attach room "${name}".`);
+      } finally {
+        setRoomBusy(null);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fetchAndUpload, handleUploadSelect, referenceVariant, referenceImageLimit],
+  );
+
+  const clearRoom = useCallback(() => {
+    const old = roomSelRef.current;
+    if (!old) return;
+    const rest = removeRoom(uploadedUrlsRef.current, old.url);
+    setRoomSel(null);
+    setUploadedImageUrls(rest);
+    if (rest.length === 0 && uploadedUrlsRef.current.length > 0) handleUploadClear();
+  }, [handleUploadClear]);
+
+  const attachPlain = useCallback(
+    async (pic) => {
+      const name = pic.name || "picture";
+      if (referenceVariant && uploadedUrlsRef.current.length >= referenceImageLimit) {
+        toast.error(`This model has no room for another picture, so "${name}" was not attached.`);
+        return;
+      }
+      try {
+        const url = await fetchAndUpload(pic.src, name);
+        const { urls, overflow } = appendPicture(uploadedUrlsRef.current, url, roomLimit());
+        if (overflow) throw new Error(`This model has no room for another picture, so "${name}" was not attached.`);
+        if (!handleUploadSelect({ urls })) throw new Error(`Could not attach "${name}" to this model.`);
+      } catch (err) {
+        const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
+        toast.error(timedOut ? `Loading "${name}" took too long. Try again.` : err?.message || `Could not attach "${name}".`);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fetchAndUpload, handleUploadSelect, referenceVariant, referenceImageLimit],
+  );
+
+  const attachFace = useCallback(
+    async (pic) => {
+      if (!pic.personaId) return attachPlain(pic); // no persona to show in the Face menu: plain picture
+      let name = pic.name;
+      try {
+        const r = await fetch(`/api/bof/personas/${encodeURIComponent(pic.personaId)}/refs`, { cache: "no-store" });
+        if (r.ok) name = (await r.json())?.persona?.name || name;
+      } catch {}
+      await handlePersonaChange({ id: pic.personaId, name }, { refId: pic.refId || null });
+    },
+    [attachPlain, handlePersonaChange],
+  );
+
+  // The Library tab (and any other caller) sends 'bof:library-attach'. Pictures go in one at a time.
+  const attachHandlersRef = useRef({});
+  attachHandlersRef.current = { attachFace, attachPlain, attachRoom };
+  useEffect(() => {
+    const onAttach = (event) => {
+      const checked = validateAttachDetail(event?.detail, "image");
+      if (!checked.ok) return;
+      if (checked.prompt) setPrompt(checked.prompt);
+      attachQueueRef.current = attachQueueRef.current.then(async () => {
+        for (const pic of checked.pictures) {
+          const h = attachHandlersRef.current;
+          try {
+            if (pic.role === "face") await h.attachFace(pic);
+            else if (pic.role === "room") await h.attachRoom(pic);
+            else await h.attachPlain(pic);
+          } catch (err) {
+            console.warn("[ImageStudio] library attach failed:", err);
+          }
+        }
+      });
+    };
+    window.addEventListener(ATTACH_EVENT, onAttach);
+    return () => window.removeEventListener(ATTACH_EVENT, onAttach);
+  }, []);
+
+  // The room badge follows its thumbnail: removing the picture (x) or a model switch that drops it clears the slot.
+  useEffect(() => {
+    if (!roomSel || roomBusy) return;
+    if (!uploadedImageUrls.includes(roomSel.url)) setRoomSel(null);
+  }, [uploadedImageUrls, roomSel, roomBusy]);
+
+  // "Add to rooms": save a generated result as a Library room.
+  const [addingRoomFor, setAddingRoomFor] = useState(null);
+  const handleAddToRooms = useCallback(async (entry) => {
+    if (!entry?.url || addingRoomFor) return;
+    const name = window.prompt("Name this room:", "");
+    if (name === null) return;
+    const body = roomBodyFromResult(name, entry.url);
+    if (!body) {
+      toast.error(name.trim() ? "This result cannot be saved as a room (no usable link)." : "Give the room a name first.");
+      return;
+    }
+    setAddingRoomFor(entry.id || entry.url);
+    try {
+      const res = await fetch("/api/bof/library/rooms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        let detail = "";
+        try { detail = (await res.json())?.error?.message || ""; } catch {}
+        throw new Error(detail || `The server said ${res.status}.`);
+      }
+      toast.success(`Saved "${body.name}" to rooms.`);
+      window.dispatchEvent(new CustomEvent("bof:library-rooms-changed"));
+    } catch (err) {
+      toast.error(`Could not save the room: ${err?.message || "unknown error"}`);
+    } finally {
+      setAddingRoomFor(null);
+    }
+  }, [addingRoomFor]);
 
   // Order guarantee: whenever the list changes (upload, remove, model switch; a drop keeps her
   // face in front), her face is moved to index 0 and duplicates removed. If her face is no longer in the list, the badge is
@@ -1708,6 +1872,21 @@ export default function ImageStudio({
                   </button>
                   <button
                     type="button"
+                    title="Add to rooms"
+                    disabled={!!addingRoomFor}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleAddToRooms(entry);
+                    }}
+                    className="p-2 bg-black/60 backdrop-blur-md rounded-full text-white hover:bg-primary hover:text-black transition-all border border-white/10 disabled:opacity-40"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                      <path d="M3 10.5L12 3l9 7.5V21H3z" />
+                      <path d="M12 12v6M9 15h6" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
                     title={copy.gallery.delete}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1737,6 +1916,11 @@ export default function ImageStudio({
                       label: copy.gallery.download,
                       onSelect: () =>
                         downloadImage(entry.url, `muapi-${entry.id || idx}.jpg`),
+                    },
+                    {
+                      kind: "add-room",
+                      label: "Add to rooms",
+                      onSelect: () => handleAddToRooms(entry),
                     },
                     {
                       kind: "delete",
@@ -1840,6 +2024,11 @@ export default function ImageStudio({
                     ×
                   </button>
                 </div>
+                {roomSel && url === roomSel.url && (
+                  <span className="pointer-events-none absolute -bottom-1 -left-1 max-w-[5.5rem] truncate rounded-full bg-[#f59e0b] px-1.5 py-px text-[10px] font-bold leading-tight text-black shadow">
+                    Room: {roomSel.name}
+                  </span>
+                )}
                 {personaFace && url === personaFace.url && (
                   <span className="pointer-events-none absolute -bottom-1 -left-1 max-w-[4.5rem] truncate rounded-full bg-[#22d3ee] px-1.5 py-px text-[10px] font-bold leading-tight text-black shadow">
                     {personaFace.name}
@@ -1895,6 +2084,15 @@ export default function ImageStudio({
               personaFace={personaFace}
               personaBusy={personaBusy}
               onPersonaChange={handlePersonaChange}
+            />
+            <RoomPicker
+              room={roomSel}
+              busy={!!roomBusy}
+              disabled={generating || !!personaBusy}
+              onPick={(pic) => {
+                attachQueueRef.current = attachQueueRef.current.then(() => attachHandlersRef.current.attachRoom(pic));
+              }}
+              onClear={clearRoom}
             />
           </div>
 
