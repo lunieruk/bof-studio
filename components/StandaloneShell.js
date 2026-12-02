@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
-import { ImageStudio, VideoStudio, ClippingStudio, MotionControlStudio, VibeMotionStudio, LipSyncStudio, RecastStudio, CinemaStudio, AudioStudio, MarketingStudio, WorkflowStudio, AgentStudio, AppsStudio, AiInfluencerStudio, LayersStudio, getUserBalance } from 'studio';
+import { ImageStudio, VideoStudio, ClippingStudio, MotionControlStudio, VibeMotionStudio, LipSyncStudio, RecastStudio, CinemaStudio, AudioStudio, MarketingStudio, WorkflowStudio, AgentStudio, AppsStudio, AiInfluencerStudio, LayersStudio, LibraryStudio, getUserBalance } from 'studio';
 
 const DesignAgentStudio = dynamic(() => import('studio').then(mod => mod.DesignAgentStudio), {
   ssr: false,
@@ -186,6 +186,16 @@ const TABS = [
     )
   },
   {
+    id: 'library',
+    label: 'Library',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+      </svg>
+    )
+  },
+  {
     id: 'apps',
     label: 'Explore Apps',
     icon: (
@@ -258,11 +268,22 @@ const NAVIGATION_CATEGORIES = [
         <path d="M12 13v2"/>
       </svg>
     )
+  },
+  {
+    id: 'library',
+    label: 'Library',
+    tabIds: ['library'],
+    icon: (
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+      </svg>
+    )
   }
 ];
 
 // BOF Studio: only the studios wired to VidLab/kie are shown.
-const BOF_STUDIO_TABS = new Set(['image', 'video']);
+const BOF_STUDIO_TABS = new Set(['image', 'video', 'library']);
 for (let i = NAVIGATION_CATEGORIES.length - 1; i >= 0; i--) {
   const category = NAVIGATION_CATEGORIES[i];
   category.tabIds = category.tabIds.filter((id) => BOF_STUDIO_TABS.has(id));
@@ -538,6 +559,16 @@ export default function StandaloneShell({ locale = 'en' }) {
     window.history.pushState(null, '', studioPath(tabId));
     setActiveTab(tabId);
   }, [studioPath]);
+
+  // The Library tab asks to jump to a studio after attaching pictures: window event bof:switch-tab {tab}.
+  useEffect(() => {
+    const onSwitch = (e) => {
+      const tab = e?.detail?.tab;
+      if (tab && TABS.find((t) => t.id === tab)) handleTabChange(tab);
+    };
+    window.addEventListener('bof:switch-tab', onSwitch);
+    return () => window.removeEventListener('bof:switch-tab', onSwitch);
+  }, [handleTabChange]);
 
   const handleOpenNotification = useCallback((notification) => {
     handleTabChange(notification.tabId);
@@ -1046,6 +1077,9 @@ export default function StandaloneShell({ locale = 'en' }) {
               onGenerationError={makeErrorCallback('design-agent')}
             />
           )}
+        </div>
+        <div className={activeTab === 'library' ? "h-full w-full" : "hidden"}>
+          <LibraryStudio active={activeTab === 'library'} />
         </div>
         <div className={activeTab === 'apps' ? "h-full w-full" : "hidden"}>
           <AppsStudio apiKey={apiKey} locale={locale} />
