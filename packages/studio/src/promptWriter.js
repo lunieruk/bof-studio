@@ -246,26 +246,28 @@ const MAX_SAVED_CHANGES = 20;
  * The conversation behind the prompt in the box: what Haris first asked (brief), each change he
  * asked for since, and the prompt it produced (so a stale record is not shown against a new box).
  */
-export function loadConvo(storage) {
+// One record per bar (image / video), so a video write never wipes the image bar's conversation.
+const convoKey = (target) => `${CONVO_KEY}:${target === 'video' ? 'video' : 'image'}`;
+
+export function loadConvo(storage, target = 'image') {
   try {
-    const raw = storage?.getItem(CONVO_KEY);
+    const raw = storage?.getItem(convoKey(target));
     const c = raw ? JSON.parse(raw) : null;
     if (!c || typeof c.brief !== 'string' || typeof c.written !== 'string') return null;
     const changes = Array.isArray(c.changes) ? c.changes.filter((x) => typeof x === 'string') : [];
-    const target = c.target === 'video' ? 'video' : 'image';
-    return { brief: c.brief, changes: changes.slice(-MAX_SAVED_CHANGES), written: c.written, target };
+    return { brief: c.brief, changes: changes.slice(-MAX_SAVED_CHANGES), written: c.written, target: c.target === 'video' ? 'video' : 'image' };
   } catch {
     return null;
   }
 }
 
-export function saveConvo(storage, convo) {
+export function saveConvo(storage, convo, target = convo?.target || 'image') {
   try {
     if (convo) {
-      storage?.setItem(CONVO_KEY, JSON.stringify({
+      storage?.setItem(convoKey(target), JSON.stringify({
         brief: convo.brief, changes: convo.changes.slice(-MAX_SAVED_CHANGES), written: convo.written, target: convo.target || 'image',
       }));
-    } else storage?.removeItem(CONVO_KEY);
+    } else storage?.removeItem(convoKey(target));
   } catch {
     // private mode / quota
   }
@@ -294,4 +296,20 @@ export function describeChanged(changed) {
   if (!changed.added.length && !extra.length) return null;
   const body = changed.added.length ? changed.added.join(' ') : '(only removals)';
   return `Now: ${body}${extra.length ? ` (${extra.join(', ')})` : ''}`;
+}
+
+const sentencesOf = (text) =>
+  String(text || '').replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean);
+
+/**
+ * Does the box still hold the prompt this conversation produced (word for word, or hand-edited but
+ * keeping at least half its sentences)? If not, the trail is hidden and its brief is never sent.
+ */
+export function convoMatches(convo, prompt) {
+  if (!convo || typeof prompt !== 'string' || !prompt.trim()) return false;
+  if (prompt === convo.written) return true;
+  const was = sentencesOf(convo.written);
+  if (!was.length) return false;
+  const now = new Set(sentencesOf(prompt));
+  return was.filter((x) => now.has(x)).length * 2 >= was.length;
 }

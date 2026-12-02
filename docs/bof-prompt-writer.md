@@ -124,7 +124,7 @@ Rulings behind it (RULED, Haris, 2 Dec 2026):
 
 ## Writer menu: free ones only (2 Dec 2026)
 
-RULED (Haris, 2 Dec 2026), choosing between "tidy as recommended", "free ones only" and "only add costs": **"Free ones only"**. Reason: not given (earlier the same night, on paying per image: "why should i pay the £0.10 per image, when i pay for a sub"). Live env: `BOF_PROMPT_HIDDEN_WRITERS=claude,grok`, `BOF_PROMPT_FREE_LABELS=1`. The menu shows Claude Opus 5.5 on his Max plan (default) and Gemini on Antigravity; Grok on his membership joins once proven. Hidden writers' code is kept; clearing the env line and restarting brings them back.
+RULED (Haris, 2 Dec 2026), choosing between "tidy as recommended", "free ones only" and "only add costs": **"Free ones only"**. Reason: not given (earlier the same night, on paying per image: "why should i pay the £0.10 per image, when i pay for a sub"). Live env: `BOF_PROMPT_HIDDEN_WRITERS=claude,grok`, `BOF_PROMPT_FREE_LABELS=1`. The menu shows Claude Opus 5.5 on his Max plan (default) and Gemini on Antigravity; Grok on his membership is not built yet (it needs his sign-in on bof-01 and a live test); the pay-per-use Grok key stays hidden. Hidden writers' code is kept; clearing the env line and restarting brings them back.
 
 ## Auto: clashing pieces (2 Dec 2026)
 

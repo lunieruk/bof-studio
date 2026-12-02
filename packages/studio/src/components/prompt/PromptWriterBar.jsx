@@ -40,6 +40,7 @@ import {
   saveConvo,
   changeRequestBody,
   describeChanged,
+  convoMatches,
 } from "../../promptWriter.js";
 
 const STYLIST_HINT =
@@ -92,7 +93,9 @@ export default function PromptWriterBar({
   const requestId = useRef(0);
   // brief = what Haris typed; written = last prompt we inserted; steps = changes applied since
   // ({ ask, before }), so Undo steps back one change at a time; undone = the last change undone (for Redo).
-  const history = useRef({ brief: null, written: null, steps: [], undone: null });
+  // failed = a change that errored (Redo retries it); writeStatus = the write's picture strip and
+  // warnings, carried onto every change's status so they never disappear.
+  const history = useRef({ brief: null, written: null, steps: [], undone: null, failed: null, writeStatus: null });
   const containerRef = useRef(null);
 
   const mode = target === "video" ? "write" : prefs.mode;
@@ -102,8 +105,10 @@ export default function PromptWriterBar({
   useEffect(() => {
     setPrefs(loadPrefs(window.localStorage));
     setAutoRecord(loadAutoLabels(window.localStorage));
-    setConvo(loadConvo(window.localStorage));
   }, []);
+  useEffect(() => {
+    setConvo(loadConvo(window.localStorage, target));
+  }, [target]);
 
   // Load the writer list.
   useEffect(() => {
@@ -175,8 +180,8 @@ export default function PromptWriterBar({
 
   const updateConvo = useCallback((next) => {
     setConvo(next);
-    saveConvo(window.localStorage, next);
-  }, []);
+    saveConvo(window.localStorage, next, target);
+  }, [target]);
 
   const applyResult = useCallback(
     (result, brief, urls, face) => {
@@ -187,7 +192,10 @@ export default function PromptWriterBar({
         saveAutoLabels(window.localStorage, record);
         setAutoRecord(record);
       }
-      history.current = { brief, written: result.prompt, steps: [], undone: null };
+      history.current = {
+        brief, written: result.prompt, steps: [], undone: null, failed: null,
+        writeStatus: { warnings: result.warnings || [], strip: result.mode === "auto" ? pictureStrip(result.pictures, urls) : null },
+      };
       updateConvo({ brief, changes: [], written: result.prompt, target });
       setPrompt(result.prompt);
       setCanUndo(true);
@@ -203,12 +211,12 @@ export default function PromptWriterBar({
     (result, ask, before, replaceLast = false) => {
       const h = history.current;
       const steps = replaceLast ? h.steps.slice(0, -1) : h.steps;
-      history.current = { ...h, written: result.prompt, steps: [...steps, { ask, before }], undone: null };
+      history.current = { ...h, written: result.prompt, steps: [...steps, { ask, before }], undone: null, failed: null };
       setConvo((c) => {
         const base = c || { brief: h.brief || "", changes: [], target };
         const changes = replaceLast ? base.changes.slice(0, -1) : base.changes;
         const next = { ...base, changes: [...changes, ask], written: result.prompt };
-        saveConvo(window.localStorage, next);
+        saveConvo(window.localStorage, next, target);
         return next;
       });
       setPrompt(result.prompt);
@@ -306,20 +314,26 @@ export default function PromptWriterBar({
       try {
         const result = await requestPrompt(
           changeRequestBody({
-            mode, target, writer, brief: convo?.brief ?? history.current.brief ?? "", urls, modelName, prompt: before, ask: ask.trim(),
+            // The first brief goes with the change only while the box is still that conversation's prompt.
+            mode, target, writer, brief: convoMatches(convo, before) ? convo.brief : "", urls, modelName, prompt: before, ask: ask.trim(),
           }),
         );
         if (id !== requestId.current) return;
         const label = writers.find((w) => w.id === result.writer && w.model === result.model)?.label || writer.label;
         const changedLine = describeChanged(result.changed);
+        const ws = history.current.writeStatus;
+        history.current = { ...history.current, failed: null };
         setStatus({
           text: formatStatus(result, label),
-          warnings: result.warnings || [],
+          // The change's own warnings first, then the write's (picture labels and checks stay visible).
+          warnings: [...(result.warnings || []), ...((ws?.warnings || []).filter((w) => !(result.warnings || []).includes(w)))],
           notes: null,
           costNote: result.cost_note,
-          strip: null,
+          strip: ws?.strip || null,
           changed: result.unchanged ? "The writer made no change. Try saying it another way." : changedLine,
         });
+        // Nothing changed: no Undo step, no "Then:" line.
+        if (result.unchanged) return;
         // Redo of a change restores the prompt it started from first, so compare against that.
         if (shouldHold({ snapshot, current: live.current })) {
           setHeld({ kind: "change", result, ask: ask.trim(), before, replaceLast, reason: "changed" });
@@ -331,6 +345,9 @@ export default function PromptWriterBar({
         }
       } catch (err) {
         if (id !== requestId.current) return;
+        // Redo (or Change again) retries exactly this change; the box is never touched by a failure.
+        history.current = { ...history.current, failed: { ask: ask.trim(), before, replaceLast } };
+        setCanRedo(true);
         if (err.code === "bad_format") console.warn("Prompt writer returned an unusable format. Raw answer:", err.raw);
         toast.error(err.message);
       } finally {
@@ -355,11 +372,11 @@ export default function PromptWriterBar({
     if (h.steps.length) {
       // Step back one change: the box gets the prompt as it was before it.
       const last = h.steps[h.steps.length - 1];
-      history.current = { ...h, steps: h.steps.slice(0, -1), written: last.before, undone: last };
+      history.current = { ...h, steps: h.steps.slice(0, -1), written: last.before, undone: last, failed: null };
       setConvo((c) => {
         if (!c) return c;
         const next = { ...c, changes: c.changes.slice(0, -1), written: last.before };
-        saveConvo(window.localStorage, next);
+        saveConvo(window.localStorage, next, target);
         return next;
       });
       setPrompt(last.before);
@@ -372,7 +389,7 @@ export default function PromptWriterBar({
       return;
     }
     if (h.brief == null) return;
-    history.current = { ...h, undone: null };
+    history.current = { ...h, undone: null, failed: null };
     updateConvo(null);
     setPrompt(h.brief);
     setHeld(null);
@@ -382,17 +399,20 @@ export default function PromptWriterBar({
   };
   const onRedo = () => {
     const h = history.current;
-    // After undoing a change: ask for it again. After a change: another take of the latest one.
+    // The box is never touched here: the answer replaces it only when it arrives (and is held
+    // behind Apply if the box changed meanwhile), so a failed Redo loses nothing.
+    if (h.failed) {
+      runChange(h.failed.ask, h.failed.before, { replaceLast: h.failed.replaceLast });
+      return;
+    }
+    // After undoing a change: ask for it again (the box already holds the prompt it starts from).
     if (h.undone) {
-      setPrompt(h.undone.before);
-      live.current = { ...live.current, prompt: h.undone.before };
       runChange(h.undone.ask, h.undone.before);
       return;
     }
+    // After a change: another take of the latest one, from the prompt it started from.
     if (h.steps.length) {
       const last = h.steps[h.steps.length - 1];
-      setPrompt(last.before);
-      live.current = { ...live.current, prompt: last.before };
       runChange(last.ask, last.before, { replaceLast: true });
       return;
     }
@@ -447,7 +467,7 @@ export default function PromptWriterBar({
   const selectedPersona = personas.find((p) => p.id === (personaFace?.id ?? prefs.persona)) || null;
   const autoStale = target !== "video" && autoPicturesStale({ record: autoRecord, prompt, urls: imageUrls, mode, personaFace });
   // Change it shows once a prompt has been written for this bar and the box still holds a prompt.
-  const showChange = !!convo && (convo.target || "image") === target && typeof prompt === "string" && prompt.trim().length > 0;
+  const showChange = !!convo && (convo.target || "image") === target && convoMatches(convo, prompt);
   const faceLabel = personaBusy ? `Attaching ${personaBusy}…` : personaFace ? personaFace.name : "Face: none";
 
   return (

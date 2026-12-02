@@ -213,7 +213,7 @@ test('fix 7: only an image-target result changes the saved Auto record; video wr
 });
 
 // ---------- Change it ----------
-import { loadConvo, saveConvo, changeRequestBody, describeChanged, CONVO_KEY } from '../packages/studio/src/promptWriter.js';
+import { loadConvo, saveConvo, changeRequestBody, describeChanged, convoMatches, CONVO_KEY } from '../packages/studio/src/promptWriter.js';
 
 const convoStore = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), m }; };
 
@@ -224,9 +224,9 @@ test('convo: save, load, clear; junk and missing fields are dropped', () => {
   assert.deepEqual(loadConvo(st), { brief: 'cream hoodie', changes: ['hood up'], written: 'P', target: 'image' });
   saveConvo(st, null);
   assert.equal(loadConvo(st), null);
-  st.setItem(CONVO_KEY, '{bad');
+  st.setItem(`${CONVO_KEY}:image`, '{bad');
   assert.equal(loadConvo(st), null);
-  st.setItem(CONVO_KEY, JSON.stringify({ brief: 'x' }));
+  st.setItem(`${CONVO_KEY}:image`, JSON.stringify({ brief: 'x' }));
   assert.equal(loadConvo(st), null);
 });
 
@@ -240,4 +240,23 @@ test('describeChanged', () => {
   assert.equal(describeChanged({ added: [], more: 0, removed: 0 }), null);
   assert.equal(describeChanged({ added: ['Hood up.'], more: 0, removed: 1 }), 'Now: Hood up. (1 line removed)');
   assert.equal(describeChanged({ added: ['A.', 'B.'], more: 2, removed: 0 }), 'Now: A. B. (+2 more)');
+});
+
+test('convo is kept per bar: a video write never wipes the image conversation', () => {
+  const st = convoStore();
+  saveConvo(st, { brief: 'img', changes: [], written: 'I', target: 'image' });
+  saveConvo(st, { brief: 'vid', changes: [], written: 'V', target: 'video' });
+  assert.equal(loadConvo(st, 'image').brief, 'img');
+  assert.equal(loadConvo(st, 'video').brief, 'vid');
+  saveConvo(st, null, 'video');
+  assert.equal(loadConvo(st, 'image').brief, 'img');
+});
+
+test('convoMatches: exact or mostly kept counts; an unrelated prompt does not', () => {
+  const c = { written: 'She wears a cream hoodie. Hood down. White earmuffs. Gold hoops.' };
+  assert.equal(convoMatches(c, c.written), true);
+  assert.equal(convoMatches(c, 'She wears a cream hoodie. Hood up. White earmuffs. Gold hoops.'), true);
+  assert.equal(convoMatches(c, 'A man walks a dog in the park. Sunny.'), false);
+  assert.equal(convoMatches(c, ''), false);
+  assert.equal(convoMatches(null, 'x'), false);
 });

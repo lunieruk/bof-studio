@@ -35,11 +35,22 @@ const changeReq = (o = {}) => ({
 });
 
 test('pictureRefs / checkPictureRefs: same sequence passes, renumbered or dropped is flagged', () => {
-  assert.deepEqual(pictureRefs(BEFORE), [1, 2]);
+  assert.deepEqual(pictureRefs(BEFORE), ['@image_1', '@image_2']);
   assert.equal(checkPictureRefs(BEFORE, AFTER), null);
   assert.match(checkPictureRefs(BEFORE, AFTER.replace('@image_2', '@image_3')), /picture references/);
   assert.match(checkPictureRefs(BEFORE, AFTER.replace('Use @image_2 for the cream hoodie exactly. ', '')), /after: @image_1\)/);
   assert.equal(checkPictureRefs('no pictures', 'still none'), null);
+  // recased or padded refs are flagged, not silently accepted
+  assert.match(checkPictureRefs(BEFORE, AFTER.replace('@image_2', '@Image_2')), /picture references/);
+  assert.match(checkPictureRefs(BEFORE, AFTER.replace('@image_2', '@image_02')), /picture references/);
+});
+
+test('strict (Stylist/Auto): swapped roles with the same numbers are flagged; loose (Write) is not', () => {
+  const a = 'Use @image_2 for the jeans exactly. Use @image_3 for the top exactly. She smiles.';
+  const b = 'Use @image_2 for the top exactly. Use @image_3 for the jeans exactly. She smiles.';
+  assert.match(checkPictureRefs(a, b, { strict: true }), /reworded 2 lines/);
+  assert.equal(checkPictureRefs(a, b), null);
+  assert.equal(checkPictureRefs(a, a.replace('She smiles.', 'She laughs.'), { strict: true }), null);
 });
 
 test('changedSentences lists only new sentences and counts removed ones', () => {
