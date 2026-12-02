@@ -100,7 +100,7 @@ function Detail({ e }) {
         <span className="text-white/40">Price </span>{priceLabel(e) || "unknown"}{e.priceUnit && e.priceFrom ? ` ${e.priceUnit}` : ""}
       </div>
       {e.alsoOn?.length > 0 && (
-        <div className="text-[10px] text-white/40">Also on {e.alsoOn.map((a) => `${a.route === "wavespeed" ? "WaveSpeed" : "VidLab"}${a.priceFrom ? ` $${a.priceFrom}` : ""}`).join(", ")}</div>
+        <div className="text-[10px] text-white/40">Also on {[...new Set(e.alsoOn.map((a) => `${a.route === "wavespeed" ? "WaveSpeed" : "VidLab"}${a.priceFrom ? ` from $${a.priceFrom}` : ""}`))].join(", ")}</div>
       )}
       {e.example?.kind === "video" ? (
         <video src={e.example.url} poster={e.example.poster || undefined} muted loop autoPlay playsInline className="rounded-lg w-full" />

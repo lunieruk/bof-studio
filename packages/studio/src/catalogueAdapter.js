@@ -91,9 +91,13 @@ export function registerCatalogueEntry(s, entry) {
 
 /** Group rows for the picker: favourites, featured, and all models by maker. */
 export function groupForPicker({ entries, favourites = [], stars = [], search = '', route = 'all', mode = 'all' }) {
-  const q = search.trim().toLowerCase();
+  // Loose match: case, spaces, dots, dashes and slashes are ignored, and every word must appear,
+  // so "z-image", "z image" and "seedream 5.5" all find what Haris means.
+  const norm = (t) => String(t).toLowerCase().replace(/[\s._\-/·]+/g, '');
+  const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean).map(norm).filter(Boolean);
+  const q = words.length > 0;
   const modeMatch = (e) => mode === 'all' || (e.modes || []).some((m) => (mode === 'text' ? /^t2/.test(m) : mode === 'image' ? /^i2/.test(m) : mode === 'reference' ? m === 'ref' : mode === 'motion' ? m === 'motion' : false));
-  const ok = (e) => (route === 'all' || e.route === route) && modeMatch(e) && (!q || `${e.label} ${e.maker}`.toLowerCase().includes(q));
+  const ok = (e) => (route === 'all' || e.route === route) && modeMatch(e) && (!q || ((hay) => words.every((w) => hay.includes(w)) || hay.includes(words.join('')))(norm(`${e.label} ${e.maker} ${e.key}`)));
   const visible = entries.filter(ok);
   const byKey = new Map(visible.map((e) => [e.key, e]));
   const fav = favourites.map((k) => byKey.get(k)).filter(Boolean);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createCodexImage, buildPrompt } from '../lib/bof/codex-image.js';
@@ -11,6 +11,7 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 async function setup(over = {}) {
   const mediaDir = await mkdtemp(path.join(os.tmpdir(), 'cx-media-'));
   const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'cx-tmp-'));
+  const codexHome = await mkdtemp(path.join(os.tmpdir(), 'cx-home-'));
   const calls = [];
   // A fake `codex`: writes result.png in the cwd, then closes with `code`.
   const spawn = (bin, args, opts) => {
@@ -22,7 +23,12 @@ async function setup(over = {}) {
     child.kill = (sig) => { child.killed = sig; };
     setImmediate(async () => {
       if (over.hang) return;
-      if (over.write !== false) await writeFile(path.join(opts.cwd, over.writeName || 'result.png'), PNG);
+      if (over.threadId) {
+        child.stdout.emit('data', JSON.stringify({ type: 'thread.started', thread_id: over.threadId }) + '\n');
+        const d = path.join(codexHome, 'generated_images', over.threadId);
+        await mkdir(d, { recursive: true });
+        await writeFile(path.join(d, 'exec-1.png'), PNG);
+      } else if (over.write !== false) await writeFile(path.join(opts.cwd, over.writeName || 'result.png'), PNG);
       if (over.stderr) child.stderr.emit('data', over.stderr);
       child.emit('close', over.code ?? 0);
     });
@@ -30,9 +36,9 @@ async function setup(over = {}) {
   };
   const fetch = async () => ({ ok: true, arrayBuffer: async () => PNG });
   const env = { BOF_CODEX_BIN: '/opt/codex', ...over.env };
-  const cx = createCodexImage({ mediaDir, tmpRoot, spawn, fetch, env, now: () => Date.UTC(2026, 11, 2, 12), ...over.deps });
-  const clean = async () => { await rm(mediaDir, { recursive: true, force: true }); await rm(tmpRoot, { recursive: true, force: true }); };
-  return { cx, calls, mediaDir, tmpRoot, clean };
+  const cx = createCodexImage({ mediaDir, tmpRoot, spawn, fetch, env, codexHome, now: () => Date.UTC(2026, 11, 2, 12), ...over.deps });
+  const clean = async () => { for (const d of [mediaDir, tmpRoot, codexHome]) await rm(d, { recursive: true, force: true }); };
+  return { cx, calls, mediaDir, tmpRoot, codexHome, clean };
 }
 
 test('runs codex exec with an argument array, safe flags, prompt before -i, no stdin, in a fresh folder', async () => {
@@ -42,7 +48,7 @@ test('runs codex exec with an argument array, safe flags, prompt before -i, no s
     await s.cx.idle();
     const c = s.calls[0];
     assert.equal(c.bin, '/opt/codex');
-    assert.deepEqual(c.args.slice(0, 4), ['exec', '-s', 'workspace-write', '--skip-git-repo-check']);
+    assert.deepEqual(c.args.slice(0, 5), ['exec', '--json', '-s', 'workspace-write', '--skip-git-repo-check']);
     const promptAt = c.args.findIndex((a) => a.includes('a red coat'));
     const firstI = c.args.indexOf('-i');
     assert.ok(promptAt > 0 && promptAt < firstI, 'prompt must come before -i');
@@ -51,7 +57,7 @@ test('runs codex exec with an argument array, safe flags, prompt before -i, no s
     assert.ok(!c.args.includes('-m'), 'model unset unless BOF_CODEX_MODEL');
     assert.deepEqual(c.opts.stdio, ['ignore', 'pipe', 'pipe']);
     assert.ok(c.opts.cwd.startsWith(s.tmpRoot) && c.opts.cwd !== s.tmpRoot);
-    assert.match(c.args[4], /Aspect ratio: 9:16/);
+    assert.match(c.args[5], /Aspect ratio: 9:16/);
   } finally { await s.clean(); }
 });
 
@@ -72,7 +78,7 @@ test('BOF_CODEX_MODEL is passed with -m only when set', async () => {
     await s.cx.submit({ requestId: 'bof-3', prompt: 'x' });
     await s.cx.idle();
     const a = s.calls[0].args;
-    assert.deepEqual(a.slice(4, 6), ['-m', 'gpt-image-x']);
+    assert.deepEqual(a.slice(5, 7), ['-m', 'gpt-image-x']);
   } finally { await s.clean(); }
 });
 
@@ -85,9 +91,9 @@ test('jobs run one at a time, in order', async () => {
     // wrap spawn indirectly: count overlap through the calls array timing
     const order = [];
     const cx = createCodexImage({
-      mediaDir: s.mediaDir, tmpRoot: s.tmpRoot, env: {}, fetch: async () => ({ ok: true, arrayBuffer: async () => PNG }),
+      mediaDir: s.mediaDir, tmpRoot: s.tmpRoot, codexHome: s.codexHome, env: {}, fetch: async () => ({ ok: true, arrayBuffer: async () => PNG }),
       spawn: (bin, args, opts) => {
-        running++; peak = Math.max(peak, running); order.push(args[4].split('request: ')[1].split('\n')[0]);
+        running++; peak = Math.max(peak, running); order.push(args.find((x) => x.includes('request: ')).split('request: ')[1].split('\n')[0]);
         const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => {};
         setTimeout(async () => { await writeFile(path.join(opts.cwd, 'result.png'), PNG); running--; child.emit('close', 0); }, 15);
         return child;
@@ -173,4 +179,15 @@ test('buildPrompt lists the references in order', () => {
   const p = buildPrompt({ prompt: 'hi', aspectRatio: '1:1', refNames: ['ref-1.png', 'ref-2.png'] });
   assert.match(p, /ref-1\.png, ref-2\.png/);
   assert.match(p, /ref-1\.png is picture 1/);
+});
+
+test('collects the picture from CODEX_HOME/generated_images/<thread id> (real Codex behaviour) and removes it there', async () => {
+  const s = await setup({ threadId: '01a234a3-f72e-7290-b4c0-50863cbb83b5' });
+  try {
+    await s.cx.submit({ requestId: 'bof-t1', prompt: 'x' });
+    await s.cx.idle();
+    assert.deepEqual(s.cx.status('bof-t1'), { state: 'done', file: 'bof-t1-0.png' });
+    assert.deepEqual(await readFile(path.join(s.mediaDir, 'bof-t1-0.png')), PNG);
+    assert.deepEqual(await readdir(path.join(s.codexHome, 'generated_images', '01a234a3-f72e-7290-b4c0-50863cbb83b5')), []);
+  } finally { await s.clean(); }
 });
