@@ -23,7 +23,7 @@ const BAG = 'product | bag | black quilted bag | small, chain strap | logo=none'
 test('constants', () => {
   assert.equal(MAX_AUTO_PICTURES, 8);
   assert.equal(AUTO_VERSION, 1);
-  assert.deepEqual(AUTO_MEASURED_MODELS, ['claude-opus-5-5', 'gemini-4-neon-medium']);
+  assert.deepEqual(AUTO_MEASURED_MODELS, ['claude:claude-opus-5-5', 'gemini:gemini-4-neon-medium']);
 });
 
 // ---------- parsePictureList ----------
