@@ -313,7 +313,7 @@ test('claude-sub write: not priced, no ledger reservation even under a tiny cap,
   await rm(f.root, { recursive: true });
 });
 
-test('claude-sub works for stylist and auto; Auto is UNMEASURED (held) until its own eval', async () => {
+test('claude-sub works for stylist and auto; measured (42/42, 2 Dec) so no unmeasured warning', async () => {
   const { f, dir, deps } = await indexSetup();
   const st = await writePrompt({ mode: 'stylist', target: 'image', writer: 'claude-sub', brief: 'navy puffer', image_urls: vl(2) }, {
     ...deps,
@@ -325,8 +325,7 @@ test('claude-sub works for stylist and auto; Auto is UNMEASURED (held) until its
     ...deps,
     callClaudeCode: async (r) => ({ text: AUTO_ANSWER, usage: { input_tokens: 1, output_tokens: 1 }, stop: 'ok', model: r.model }),
   });
-  assert.ok(au.warnings.includes('Labelling has not been measured for Claude Opus 5.5 (your subscription) yet: check every picture line.'));
-  assert.equal(au.needs_check, true);
+  assert.ok(!au.warnings.some((w) => /has not been measured/.test(w)));
   await rm(dir, { recursive: true });
   await rm(f.root, { recursive: true });
 });
