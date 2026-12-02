@@ -619,7 +619,9 @@ def swap_dir(src, dest):
         old = os.path.join(parent, f'.old-{os.path.basename(dest)}-{os.getpid()}')
         os.rename(dest, old)
     try:
-        shutil.move(src, dest)
+        # staging is a sibling of the library (same filesystem), so a plain rename is atomic:
+        # it either fully succeeds or leaves dest absent; never a half-copied live folder.
+        os.rename(src, dest)
     except BaseException:
         if old and not os.path.exists(dest):
             os.rename(old, dest)  # put the live folder back before failing
@@ -662,7 +664,8 @@ class LibraryLock:
         while True:
             try:
                 fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                os.write(fd, str(os.getpid()).encode())
+                self.token = f'{os.getpid()}-{time.time_ns()}-{os.urandom(4).hex()}'
+                os.write(fd, self.token.encode())
                 os.close(fd)
                 self.held = True
                 return self
@@ -683,7 +686,10 @@ class LibraryLock:
     def __exit__(self, *exc):
         if self.held:
             try:
-                os.unlink(self.path)
+                # only remove our own lock, never one another process took over after a stale timeout
+                with open(self.path) as f:
+                    if f.read().strip() == self.token:
+                        os.unlink(self.path)
             except OSError:
                 pass
             self.held = False

@@ -189,3 +189,26 @@ test('withLibraryLock: runs one at a time, takes over a stale lock, times out as
     assert.equal(await withLibraryLock(defaultFs, root, async () => 'ok', { pollMs: 5 }), 'ok');
   } finally { rm2(root, { recursive: true, force: true }); }
 });
+
+test('withLibraryLock: a late holder never removes a lock another process took over', async () => {
+  const { withLibraryLock } = await import('../lib/bof/library/safeFile.js');
+  const root = mkdtempSync(path.join(os.tmpdir(), 'lib-lock-own-'));
+  const lock = path.join(root, 'rooms', '.lock');
+  let bHeld = null;
+  await withLibraryLock(fs, root, async () => {
+    // A overruns: its lock now looks stale, and B takes over while A is still inside.
+    await fs.utimes(lock, new Date(0), new Date(0));
+    let releaseB;
+    const bDone = withLibraryLock(fs, root, async () => { bHeld = await fs.readFile(lock, 'utf8'); await new Promise((r) => { releaseB = r; }); });
+    while (!bHeld) await new Promise((r) => setTimeout(r, 5));
+    // leaving A's callback now; A's release must leave B's lock in place
+    setTimeout(async () => {
+      assert.equal(await fs.readFile(lock, 'utf8'), bHeld);
+      releaseB();
+    }, 20);
+    globalThis.__bDone = bDone;
+  });
+  await globalThis.__bDone;
+  assert.deepEqual(readdirSync(path.join(root, 'rooms')).filter((f) => f.startsWith('.lock')), []);
+  rmSync(root, { recursive: true, force: true });
+});
