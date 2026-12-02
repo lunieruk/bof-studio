@@ -37,3 +37,39 @@ test('Stylist and Write task text and Stylist assembly are byte-identical to bef
   };
   for (const [k, v] of Object.entries(cases)) assert.equal(h(v), FROZEN[k], `${k} changed`);
 });
+
+// Validation messages and picture loading, captured on the untouched index.js (main 3dbf98f).
+import { writePrompt } from '../lib/bof/prompt-writer/index.js';
+import { createLedger } from '../lib/bof/prompt-writer/cost.js';
+import { readFileSync } from 'node:fs';
+
+const noFs = { readFile: async () => { throw new Error('none'); }, mkdir: async () => {}, appendFile: async () => {} };
+const urls = (n) => Array.from({ length: n }, (_, i) => `https://vidlab.ai/${i}.png`);
+const FROZEN_ERRORS = [
+  [{ mode: 'stylist', target: 'image', brief: 'x', image_urls: urls(5) }, 'At most 4 pictures can be sent to the prompt writer.'],
+  [{ mode: 'write', target: 'image', brief: 'x', image_urls: urls(5) }, 'At most 4 pictures can be sent to the prompt writer.'],
+  [{ mode: 'stylist', target: 'image', brief: 'x', image_urls: urls(3), face_picture: 3 }, 'The face picture must be picture 1 or 2, one the prompt writer is shown.'],
+  [{ mode: 'stylist', target: 'image', brief: 'x', image_urls: urls(1), face_picture: 2 }, 'The face picture must be picture 1, one the prompt writer is shown.'],
+  [{ mode: 'stylist', target: 'image', brief: 'x', image_urls: urls(2), face_picture: 0 }, 'The face picture must be picture 1 or 2, one the prompt writer is shown.'],
+  [{ mode: 'write', target: 'image', brief: 'x', image_urls: urls(1), face_picture: 1 }, 'A face picture only applies to the Stylist.'],
+  [{ mode: 'stylist', target: 'video', brief: 'x' }, 'The Stylist works for images only.'],
+];
+
+test('Stylist and Write validation messages are unchanged', async () => {
+  const deps = { env: { ANTHROPIC_API_KEY: 'x' }, mediaDir: '/nonexistent', fs: noFs, ledger: createLedger({ dailyCap: 5 }) };
+  for (const [req, msg] of FROZEN_ERRORS) {
+    await assert.rejects(writePrompt(req, deps), (e) => e.code === 'bad_request' && e.status === 400 && e.message === msg, msg);
+  }
+});
+
+test('Stylist still loads only the first two pictures', async () => {
+  const loaded = [];
+  const deps = {
+    env: { ANTHROPIC_API_KEY: 'x' }, mediaDir: '/nonexistent', fs: noFs, ledger: createLedger({ dailyCap: 5 }),
+    rulebookDeps: { readFile: async (p) => readFileSync(p), cwd: process.cwd() },
+    loadImages: async (u, d) => { loaded.push([u, d.max]); return u.map((_, i) => ({ index: i + 1, mediaType: 'image/png', base64: 'QQ', bytes: 1 })); },
+    callClaude: async () => { throw new Error('stop here'); },
+  };
+  await assert.rejects(writePrompt({ mode: 'stylist', target: 'image', brief: 'x', image_urls: urls(4) }, deps));
+  assert.deepEqual(loaded, [[urls(2), undefined]]);
+});
