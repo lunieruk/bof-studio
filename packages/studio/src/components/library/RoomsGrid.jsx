@@ -3,7 +3,7 @@
 import React, { useRef, useState } from 'react';
 import {
   fetchRooms, sortRooms, roomImageUrl, attachRoom, sendAttach, uploadRoom, patchRoom, deleteRoom,
-  fileToBase64, defaultRoomName, MAX_UPLOAD_BYTES,
+  fileToBase64, defaultRoomName, MAX_UPLOAD_BYTES, MAX_ROOM_NAME,
 } from '../../library.js';
 import { Btn, Empty, ErrorBox, Spinner, Thumb, useLoad } from './ui.jsx';
 
@@ -23,14 +23,16 @@ export default function RoomsGrid({ active }) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (file.size > MAX_UPLOAD_BYTES) { setMsg('That picture is too large (max 12 MB).'); return; }
+    if (file.size > MAX_UPLOAD_BYTES) { setMsg('Picture too big (max 6.5 MB).'); return; }
     const name = window.prompt('Name this room', defaultRoomName(file.name));
     if (!name || !name.trim()) return;
+    if (name.trim().length > MAX_ROOM_NAME) { setMsg(`A room name is at most ${MAX_ROOM_NAME} characters.`); return; }
     run(async () => { await uploadRoom({ name: name.trim(), imageBase64: await fileToBase64(file) }); setStatus('saved'); });
   };
 
   const rename = (room) => {
     const name = window.prompt('Rename room', room.name || '');
+    if (name && name.trim().length > MAX_ROOM_NAME) { setMsg(`A room name is at most ${MAX_ROOM_NAME} characters.`); return; }
     if (name && name.trim() && name.trim() !== room.name) run(() => patchRoom(room.id, { name: name.trim() }));
   };
   const remove = (room) => {

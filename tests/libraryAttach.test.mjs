@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   validateAttachDetail, isAllowedAttachSrc, placeFace, placeRoom, removeRoom, appendPicture,
-  personaPicturePath, mediaFileFromUrl, roomBodyFromResult,
+  personaPicturePath, mediaFileFromUrl, roomBodyFromResult, roomRemovalShifts, MAX_ROOM_NAME,
 } from '../packages/studio/src/libraryAttach.js';
 
 const UUID = '123e4567-e89b-12d3-a456-426614174000';
@@ -82,8 +82,26 @@ test('placeRoom: overflow leaves the list unchanged; old room missing is treated
 
 test('placeRoom: new room url already in the list is not duplicated', () => {
   const r = placeRoom(['r2', 'x', 'r1'], 'r1', 'r2', 5);
-  assert.deepEqual(r.urls, ['x', 'r2']);
-  assert.equal(r.index, 1);
+  assert.deepEqual(r.urls, ['r2', 'x'], 'x keeps its number; the old room slot (last) is the one dropped');
+  assert.equal(r.index, 0);
+  assert.equal(r.shifted, false);
+});
+
+test('placeRoom: duplicate branch follows the slot, not the url (reviewer case) and flags real shifts', () => {
+  const a = placeRoom(['r2', 'product', 'r1'], 'r1', 'r2', 5);
+  assert.deepEqual(a.urls, ['r2', 'product']);
+  assert.equal(a.urls.indexOf('product'), 1, 'product was picture 2 and still is');
+  const mid = placeRoom(['r1', 'p', 'q', 'r2'], 'r1', 'r2', 5);
+  assert.deepEqual(mid.urls, ['p', 'q', 'r2']);
+  assert.equal(mid.shifted, true, 'p and q moved up one place, so the caller must warn');
+});
+
+test('roomRemovalShifts: only when a later picture exists; room names cap at 60 like the server', () => {
+  assert.equal(roomRemovalShifts(['f', 'r', 'a'], 'r'), true);
+  assert.equal(roomRemovalShifts(['f', 'a', 'r'], 'r'), false);
+  assert.equal(roomRemovalShifts(['f'], 'r'), false);
+  assert.equal(MAX_ROOM_NAME, 60);
+  assert.equal(roomBodyFromResult('x'.repeat(100), 'https://example.com/a.png').name.length, 60);
 });
 
 test('removeRoom and appendPicture', () => {

@@ -12,7 +12,7 @@ export async function GET(request) {
         return NextResponse.json({ detail: 'This request came from another site.', code: 'cross_site' }, { status: 403 });
     }
     try {
-        return NextResponse.json({ personas: await listPersonas() }, { headers: { 'Cache-Control': 'private, no-store' } });
+        return NextResponse.json({ personas: await listPersonas({ all: new URL(request.url).searchParams.get('all') === '1' }) }, { headers: { 'Cache-Control': 'private, no-store' } });
     } catch {
         return NextResponse.json({ personas: [] }, { headers: { 'Cache-Control': 'private, no-store' } });
     }

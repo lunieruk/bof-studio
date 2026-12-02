@@ -11,6 +11,7 @@
 export const ATTACH_EVENT = "bof:library-attach";
 export const ATTACH_ROLES = ["face", "ref", "room", "product"];
 export const MAX_ATTACH_PICTURES = 8;
+export const MAX_ROOM_NAME = 60; // same cap as the server (lib/bof/library/rooms.js)
 
 /** Only same-server API paths are ever fetched (no external hosts from an event). */
 export function isAllowedAttachSrc(src) {
@@ -57,28 +58,42 @@ export function placeFace(urls, oldFaceUrl, newFaceUrl) {
 
 /**
  * Put the room picture in its single slot. Replaces oldRoomUrl at the same index; otherwise appends last.
- * Returns { urls, index, replaced, overflow }. overflow = true (and urls unchanged) when appending would
- * pass `limit`.
+ * Returns { urls, index, replaced, overflow, shifted }. overflow = true (and urls unchanged) when appending would
+ * pass `limit`. shifted = true when some unrelated picture changed number.
+ *
+ * The slot is followed by identity (its index), not by URL: if the new room's picture is already in the list as
+ * another picture, that existing slot becomes the room slot (nothing is duplicated and nothing before it moves),
+ * and the old room's slot is the only one dropped. Only pictures after the dropped slot move up, and then
+ * shifted is true so the caller can warn that picture numbers moved.
  */
 export function placeRoom(urls, oldRoomUrl, newRoomUrl, limit = Infinity) {
   const list = Array.isArray(urls) ? [...urls] : [];
   const oldIdx = oldRoomUrl ? list.indexOf(oldRoomUrl) : -1;
-  if (!newRoomUrl) return { urls: list, index: -1, replaced: false, overflow: false };
+  if (!newRoomUrl) return { urls: list, index: -1, replaced: false, overflow: false, shifted: false };
   if (oldIdx >= 0) {
-    // new url already elsewhere in the list: drop that copy so it is not shown twice
     const dupIdx = newRoomUrl === oldRoomUrl ? -1 : list.indexOf(newRoomUrl);
-    list[oldIdx] = newRoomUrl;
-    if (dupIdx >= 0) list.splice(dupIdx, 1);
-    return { urls: list, index: list.indexOf(newRoomUrl), replaced: true, overflow: false };
+    if (dupIdx < 0) {
+      list[oldIdx] = newRoomUrl;
+      return { urls: list, index: oldIdx, replaced: true, overflow: false, shifted: false };
+    }
+    list.splice(oldIdx, 1);
+    return { urls: list, index: list.indexOf(newRoomUrl), replaced: true, overflow: false, shifted: oldIdx < list.length };
   }
-  if (list.includes(newRoomUrl)) return { urls: list, index: list.indexOf(newRoomUrl), replaced: false, overflow: false };
-  if (list.length >= limit) return { urls: list, index: -1, replaced: false, overflow: true };
+  if (list.includes(newRoomUrl)) return { urls: list, index: list.indexOf(newRoomUrl), replaced: false, overflow: false, shifted: false };
+  if (list.length >= limit) return { urls: list, index: -1, replaced: false, overflow: true, shifted: false };
   list.push(newRoomUrl);
-  return { urls: list, index: list.length - 1, replaced: false, overflow: false };
+  return { urls: list, index: list.length - 1, replaced: false, overflow: false, shifted: false };
 }
 
 export function removeRoom(urls, roomUrl) {
   return (Array.isArray(urls) ? urls : []).filter((u) => u !== roomUrl);
+}
+
+/** True when dropping the room picture would change the number of a picture that comes after it. */
+export function roomRemovalShifts(urls, roomUrl) {
+  const list = Array.isArray(urls) ? urls : [];
+  const i = list.indexOf(roomUrl);
+  return i >= 0 && i < list.length - 1;
 }
 
 /** Append a plain picture (ref/product). Returns { urls, overflow }; unchanged when present or over the limit. */
@@ -110,7 +125,7 @@ export function mediaFileFromUrl(url) {
 
 /** Body for POST /api/bof/library/rooms from a generated result: mediaFile when local, else url. */
 export function roomBodyFromResult(name, url) {
-  const clean = String(name || "").trim().slice(0, 80);
+  const clean = String(name || "").trim().slice(0, MAX_ROOM_NAME);
   if (!clean) return null;
   const mediaFile = mediaFileFromUrl(url);
   if (mediaFile) return { name: clean, mediaFile };

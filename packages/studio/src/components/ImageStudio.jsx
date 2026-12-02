@@ -64,7 +64,7 @@ import { registerCatalogueEntry, restoreCatalogueSelection, pendingCatalogueRest
 import { faceFirst, withFace } from "../promptWriter.js";
 import RoomPicker from "./library/RoomPicker.jsx";
 import {
-  ATTACH_EVENT, validateAttachDetail, placeRoom, removeRoom, appendPicture,
+  ATTACH_EVENT, validateAttachDetail, placeRoom, removeRoom, roomRemovalShifts, appendPicture,
   personaPicturePath, roomBodyFromResult,
 } from "../libraryAttach.js";
 import en from "../messages/en/imageStudio.json";
@@ -1063,7 +1063,7 @@ export default function ImageStudio({
   personaFaceRef.current = personaFace;
   const uploadedUrlsRef = useRef([]);
   uploadedUrlsRef.current = uploadedImageUrls;
-  const personaRestoreRef = useRef(null); // { id, name } saved before a reload, re-attached once on mount
+  const personaRestoreRef = useRef(null); // { id, name, refId } saved before a reload, re-attached once on mount
   // Library room: ONE slot in the picture list. roomSel = { id, name, url } (url = VidLab link of the
   // uploaded room picture); roomBusy = its name while uploading. See libraryAttach.js placeRoom.
   const [roomSel, setRoomSel] = useState(null);
@@ -1168,9 +1168,14 @@ export default function ImageStudio({
           );
         }
         if (savedSel) {
-          const sel = { id: savedSel.id, name: savedSel.name };
+          const refId = typeof savedSel.refId === "string" && savedSel.refId ? savedSel.refId : null;
+          const sel = { id: savedSel.id, name: savedSel.name, refId };
           setPersonaSel(sel);
           personaRestoreRef.current = sel;
+        }
+        // The room slot comes back only while its picture is still in the saved list.
+        if (data.room?.url && Array.isArray(data.uploadedImageUrls) && data.uploadedImageUrls.includes(data.room.url)) {
+          setRoomSel({ id: typeof data.room.id === "string" ? data.room.id : null, name: String(data.room.name || "room"), url: data.room.url });
         }
         if (data.uploadHistory) setUploadHistory(data.uploadHistory);
         if (data.batchSize) setBatchSize(data.batchSize);
@@ -1199,6 +1204,7 @@ export default function ImageStudio({
           prompt,
           uploadedImageUrls,
           persona: personaSel,
+          room: roomSel ? { id: roomSel.id, name: roomSel.name, url: roomSel.url } : null,
           personaFace: personaFace ? { id: personaFace.id, name: personaFace.name, url: personaFace.url } : null,
           uploadHistory,
           batchSize,
@@ -1222,6 +1228,7 @@ export default function ImageStudio({
     uploadedImageUrls,
     personaFace,
     personaSel,
+    roomSel,
     uploadHistory,
     batchSize,
     localHistory,
@@ -1459,7 +1466,7 @@ export default function ImageStudio({
         if (old) warnStalePictures();
         return;
       }
-      setPersonaSel({ id: persona.id, name: persona.name });
+      setPersonaSel({ id: persona.id, name: persona.name, refId: refId || null });
       setPersonaBusy(persona.name);
       try {
         const res = await fetch(personaPicturePath(persona.id, refId), {
@@ -1505,7 +1512,7 @@ export default function ImageStudio({
     const saved = personaRestoreRef.current;
     if (!saved) return;
     personaRestoreRef.current = null;
-    handlePersonaChange(saved, { restoring: true });
+    handlePersonaChange({ id: saved.id, name: saved.name }, { restoring: true, refId: saved.refId || null });
   }, [handlePersonaChange]);
 
   // ── Library attach (face / ref / product / room) ─────────────────────────
@@ -1543,6 +1550,7 @@ export default function ImageStudio({
         if (placed.overflow) throw new Error(`This model has no room for another picture, so "${name}" was not attached.`);
         if (!handleUploadSelect({ urls: placed.urls })) throw new Error(`Could not attach room "${name}" to this model.`);
         setRoomSel({ id: pic.roomId || null, name, url });
+        if (placed.shifted) warnStalePictures(`Room "${name}" was already in your pictures, so later picture numbers moved. Press Write prompt again.`);
       } catch (err) {
         const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
         toast.error(timedOut ? `Loading room "${name}" took too long. Try again.` : err?.message || `Could not attach room "${name}".`);
@@ -1557,10 +1565,13 @@ export default function ImageStudio({
   const clearRoom = useCallback(() => {
     const old = roomSelRef.current;
     if (!old) return;
-    const rest = removeRoom(uploadedUrlsRef.current, old.url);
+    const before = uploadedUrlsRef.current;
+    const rest = removeRoom(before, old.url);
+    const moved = roomRemovalShifts(before, old.url);
     setRoomSel(null);
     setUploadedImageUrls(rest);
-    if (rest.length === 0 && uploadedUrlsRef.current.length > 0) handleUploadClear();
+    if (rest.length === 0 && before.length > 0) handleUploadClear();
+    else if (moved) warnStalePictures("The room picture was removed, so the later picture numbers moved. Press Write prompt again.");
   }, [handleUploadClear]);
 
   const attachPlain = useCallback(

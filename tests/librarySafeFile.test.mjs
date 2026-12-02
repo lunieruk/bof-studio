@@ -82,3 +82,110 @@ test('atomicWrite: writes through a temp file, leaves no temp behind, even on fa
     assert.ok((await dirBytes(fs, d)) > 0);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
+
+// ---- review fixes: memory, ancestor symlinks, lock ----
+import { mkdtempSync as mk2, mkdirSync as mkd2, writeFileSync as wf2, symlinkSync as sl2, rmSync as rm2, truncateSync, existsSync as ex2 } from 'node:fs';
+import os2 from 'node:os';
+import path2 from 'node:path';
+import { assertNoSymlinks, withLibraryLock, defaultFs } from '../lib/bof/library/safeFile.js';
+import { readTemplateFile } from '../lib/bof/library/templates.js';
+import { readRoomImage, createRoom, patchRoom, deleteRoom } from '../lib/bof/library/rooms.js';
+
+test('readRegularFile allocates by the real file size, not by the cap', async (t) => {
+  const d = mk2(path2.join(os2.tmpdir(), 'lib-alloc-'));
+  try {
+    wf2(path2.join(d, 'a.txt'), 'hello');
+    const seen = [];
+    const orig = Buffer.alloc;
+    t.mock.method(Buffer, 'alloc', (n, ...rest) => { seen.push(n); return orig.call(Buffer, n, ...rest); });
+    const buf = await readRegularFile(defaultFs, path2.join(d, 'a.txt'), 80 * 1024 * 1024);
+    assert.equal(buf.toString(), 'hello');
+    assert.ok(seen.length > 0 && Math.max(...seen) <= 6, `allocated ${seen}`);
+  } finally { rm2(d, { recursive: true, force: true }); }
+});
+
+test('template mp4 GET streams only the requested range and never allocates the file size', async (t) => {
+  const root = mk2(path2.join(os2.tmpdir(), 'lib-stream-'));
+  try {
+    const dir = path2.join(root, 'templates', '2026-12-02', 'ann-s01');
+    mkd2(dir, { recursive: true });
+    wf2(path2.join(dir, 'preview.mp4'), '');
+    truncateSync(path2.join(dir, 'preview.mp4'), 40 * 1024 * 1024); // 40 MB sparse file
+    wf2(path2.join(dir, 'template.json'), JSON.stringify({ files: [{ name: 'preview.mp4', role: 'preview' }] }));
+    wf2(path2.join(root, 'templates', 'index.json'), JSON.stringify({ templates: [{ id: '2026-12-02--ann-s01', date: '2026-12-02', persona: 'ann', slot: 's01' }] }));
+    const seen = [];
+    const orig = Buffer.alloc;
+    t.mock.method(Buffer, 'alloc', (n, ...rest) => { seen.push(n); return orig.call(Buffer, n, ...rest); });
+    const r = await readTemplateFile('2026-12-02--ann-s01', 'preview.mp4', { env: { BOF_LIBRARY_DIR: root }, range: 'bytes=100-109' });
+    assert.equal(r.status, 206);
+    assert.equal(r.headers['Content-Length'], '10');
+    assert.equal((await new Response(r.body).arrayBuffer()).byteLength, 10);
+    assert.ok(Math.max(0, ...seen) < 1024 * 1024, `allocated ${seen}`);
+  } finally { rm2(root, { recursive: true, force: true }); }
+});
+
+test('assertNoSymlinks: a symlinked folder anywhere under the root is refused; missing parts are fine', async () => {
+  const root = mk2(path2.join(os2.tmpdir(), 'lib-anc-'));
+  const outside = mk2(path2.join(os2.tmpdir(), 'lib-out-'));
+  try {
+    mkd2(path2.join(root, 'rooms'), { recursive: true });
+    sl2(outside, path2.join(root, 'rooms', 'linked'));
+    await assert.rejects(assertNoSymlinks(defaultFs, root, path2.join(root, 'rooms', 'linked', 'room.json')), { code: 'not_regular' });
+    await assert.doesNotReject(assertNoSymlinks(defaultFs, root, path2.join(root, 'rooms', 'not-yet', 'room.json')));
+    await assert.rejects(readJsonFile(defaultFs, path2.join(root, 'rooms', 'linked', 'room.json'), 1000, root).then((v) => { if (v) throw new Error('read through link'); throw Object.assign(new Error('null'), { code: 'not_regular' }); }), { code: 'not_regular' });
+  } finally { rm2(root, { recursive: true, force: true }); rm2(outside, { recursive: true, force: true }); }
+});
+
+test('symlinked room folder, templates date folder and rooms folder are not read or written through', async () => {
+  const root = mk2(path2.join(os2.tmpdir(), 'lib-anc2-'));
+  const outside = mk2(path2.join(os2.tmpdir(), 'lib-out2-'));
+  const env = { BOF_LIBRARY_DIR: root };
+  try {
+    wf2(path2.join(outside, 'room.json'), JSON.stringify({ id: 'evil', name: 'Evil', status: 'saved' }));
+    wf2(path2.join(outside, 'img.jpg'), Buffer.from([0xff, 0xd8, 0xff, 1]));
+    mkd2(path2.join(root, 'rooms'), { recursive: true });
+    sl2(outside, path2.join(root, 'rooms', 'evil'));
+    await assert.rejects(readRoomImage('evil', { env }), { status: 404 });
+    await assert.rejects(patchRoom('evil', { name: 'x' }, { env }), { status: 404 });
+    await assert.rejects(deleteRoom('evil', { env }), { status: 404 });
+    // a rooms folder that is itself a symlink: no write goes through it
+    const root2 = mk2(path2.join(os2.tmpdir(), 'lib-anc3-'));
+    try {
+      sl2(outside, path2.join(root2, 'rooms'));
+      await assert.rejects(createRoom({ name: 'n', imageBase64: 'AAAA' }, { env: { BOF_LIBRARY_DIR: root2 } }));
+      assert.deepEqual(readdirSync2(outside).sort(), ['img.jpg', 'room.json']);
+    } finally { rm2(root2, { recursive: true, force: true }); }
+    // templates: a symlinked date folder
+    mkd2(path2.join(root, 'templates'), { recursive: true });
+    wf2(path2.join(outside, 'template.json'), JSON.stringify({ files: [{ name: 'p.jpg', role: 'poster' }] }));
+    wf2(path2.join(outside, 'p.jpg'), Buffer.from([0xff, 0xd8, 0xff]));
+    mkd2(path2.join(outside, 'ann-s01'), { recursive: true });
+    wf2(path2.join(outside, 'ann-s01', 'template.json'), JSON.stringify({ files: [{ name: 'p.jpg', role: 'poster' }] }));
+    wf2(path2.join(outside, 'ann-s01', 'p.jpg'), Buffer.from([0xff, 0xd8, 0xff]));
+    sl2(outside, path2.join(root, 'templates', '2026-12-02'));
+    wf2(path2.join(root, 'templates', 'index.json'), JSON.stringify({ templates: [{ id: '2026-12-02--ann-s01', date: '2026-12-02' }] }));
+    await assert.rejects(readTemplateFile('2026-12-02--ann-s01', 'p.jpg', { env }), { status: 404 });
+  } finally { rm2(root, { recursive: true, force: true }); rm2(outside, { recursive: true, force: true }); }
+});
+import { readdirSync as readdirSync2 } from 'node:fs';
+
+test('withLibraryLock: runs one at a time, takes over a stale lock, times out as busy (503)', async () => {
+  const root = mk2(path2.join(os2.tmpdir(), 'lib-lock-'));
+  try {
+    const order = [];
+    await Promise.all([1, 2, 3].map((n) => withLibraryLock(defaultFs, root, async () => {
+      order.push(`in${n}`);
+      await new Promise((r) => setTimeout(r, 20));
+      order.push(`out${n}`);
+    }, { pollMs: 5 })));
+    for (let i = 0; i < order.length; i += 2) assert.equal(order[i].slice(2), order[i + 1].slice(3), order.join());
+    assert.ok(!ex2(path2.join(root, 'rooms', '.lock')), 'released');
+    // busy
+    wf2(path2.join(root, 'rooms', '.lock'), '1');
+    await assert.rejects(withLibraryLock(defaultFs, root, async () => 1, { waitMs: 60, pollMs: 10 }), { status: 503, code: 'busy' });
+    // stale
+    const old = new Date(Date.now() - 120000);
+    (await import('node:fs')).utimesSync(path2.join(root, 'rooms', '.lock'), old, old);
+    assert.equal(await withLibraryLock(defaultFs, root, async () => 'ok', { pollMs: 5 }), 'ok');
+  } finally { rm2(root, { recursive: true, force: true }); }
+});

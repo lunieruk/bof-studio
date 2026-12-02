@@ -113,7 +113,7 @@ test('readPersonaFace: a file that grew past the limit after the size check is s
   };
   const f2 = fakeFs(bigFiles); // its handle lies about the size
   const o2 = f2.open;
-  f2.open = async (p) => ({ ...(await o2(p)), stat: async () => ({ isFile: () => true, size: 10 }) });
+  f2.open = async (p) => (p.endsWith('ann.jpg') ? { ...(await o2(p)), stat: async () => ({ isFile: () => true, size: 10 }) } : o2(p));
   await assert.rejects(readPersonaFace('ann', { env, fs: f2 }), (e) => e.code === 'too_big');
 });
 
@@ -171,7 +171,8 @@ test('library: lists personas with status and refCount, active first', async () 
     put('zed', { name: 'Zed', status: 'active', refs: [{ id: 'a', kind: 'face', set: 'render', label: 'A' }, { id: 'b', kind: 'body', set: 'pack', label: 'B' }] });
     put('amy', { name: 'Amy', status: 'retired', refs: [{ id: 'a', kind: 'face', set: 'pack', label: 'A' }] });
     put('bob', { name: 'Bob', refs: [] });
-    const out = await listPersonas({ env: { BOF_LIBRARY_DIR: root } });
+    const out = await listPersonas({ env: { BOF_LIBRARY_DIR: root }, all: true });
+    assert.deepEqual((await listPersonas({ env: { BOF_LIBRARY_DIR: root } })).map((p) => p.id), ['bob', 'zed'], 'retired left out by default');
     assert.deepEqual(out, [
       { id: 'bob', name: 'Bob', status: 'active', refCount: 0 },
       { id: 'zed', name: 'Zed', status: 'active', refCount: 2 },
@@ -221,5 +222,39 @@ test('library: empty or unset library falls back to BOF_PERSONAS_DIR', async () 
     assert.deepEqual(out, [{ id: 'ann', name: 'Ann', status: 'active', refCount: 1 }]);
     const face = await readPersonaFace('ann', { env: { BOF_LIBRARY_DIR: root, BOF_PERSONAS_DIR: DIR }, fs: good() });
     assert.equal(face.mediaType, 'image/jpeg');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// ---- face menu: folder and library merge by id; folder faces are never replaced ----
+test('merge: folder and library personas are a union; an id in both keeps its folder face', async () => {
+  const { root, put } = makeLibrary();
+  try {
+    put('ann', { name: 'Library Ann', refs: [{ id: 'a', kind: 'face', label: 'A' }, { id: 'b', kind: 'face', label: 'B' }], defaultRef: 'b' }, { 'img/a.jpg': PNGISH, 'img/b.jpg': PNGISH });
+    put('lib-only', { name: 'Lib Only', refs: [{ id: 'a', kind: 'face', label: 'A' }] }, { 'img/a.jpg': PNGISH });
+    put('old', { name: 'Old', status: 'retired', refs: [] });
+    const files = {
+      [`${DIR}/personas.json`]: list([{ id: 'ann', name: 'Folder Ann', face: 'ann.jpg' }, { id: 'dir-only', name: 'Dir Only', face: 'd.jpg' }]),
+      [`${DIR}/ann.jpg`]: JPEG,
+      [`${DIR}/d.jpg`]: JPEG,
+    };
+    const e = { BOF_PERSONAS_DIR: DIR, BOF_LIBRARY_DIR: root };
+    const fs = fakeFs(files);
+    // the library paths use real files, so give the merged fs a real-file fallback for the library root
+    const { promises: real } = await import('node:fs');
+    const both = new Proxy(real, { get: (t, k) => (['lstat', 'open', 'readdir', 'readFile'].includes(k)
+      ? (p, ...r) => (String(p).startsWith(DIR) ? fs[k](p, ...r) : t[k](p, ...r)) : t[k]) });
+    const ids = (await listPersonas({ env: e, fs: both })).map((p) => p.id).sort();
+    assert.deepEqual(ids, ['ann', 'dir-only', 'lib-only'], 'union, retired hidden by default');
+    const all = (await listPersonas({ env: e, fs: both, all: true })).map((p) => p.id).sort();
+    assert.deepEqual(all, ['ann', 'dir-only', 'lib-only', 'old']);
+    assert.equal((await listPersonas({ env: e, fs: both })).find((p) => p.id === 'ann').name, 'Folder Ann');
+    // the folder persona's face is the folder file, even though the library has an 'ann' with another default
+    const face = await readPersonaFace('ann', { env: e, fs: both });
+    assert.equal(face.mediaType, 'image/jpeg');
+    assert.deepEqual([...face.buffer], [...JPEG]);
+    // a library-only persona gets the library default
+    assert.equal((await readPersonaFace('lib-only', { env: e, fs: both })).mediaType, 'image/png');
+    // a folder-only persona still works
+    assert.equal((await readPersonaFace('dir-only', { env: e, fs: both })).mediaType, 'image/jpeg');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

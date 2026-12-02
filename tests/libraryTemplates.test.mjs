@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { listTemplates, getTemplate, readTemplateFile, parseTemplateId } from '../lib/bof/library/templates.js';
 
+const collect = async (r) => (r.body ? Buffer.from(await new Response(r.body).arrayBuffer()) : Buffer.alloc(0));
 const MP4 = Buffer.from('0123456789abcdefghij');
 const JPG = Buffer.from([0xff, 0xd8, 0xff, 1, 2, 3]);
 
@@ -95,12 +96,13 @@ test('mp4 Range: 206 slices, open-ended and suffix work, 416 on bad or past-the-
     const full = await get(null);
     assert.equal(full.status, 200);
     assert.equal(full.headers['Accept-Ranges'], 'bytes');
+    assert.equal((await collect(full)).toString(), MP4.toString());
     const a = await get('bytes=0-4');
     assert.equal(a.status, 206);
-    assert.equal(a.body.toString(), '01234');
+    assert.equal((await collect(a)).toString(), '01234');
     assert.equal(a.headers['Content-Range'], 'bytes 0-4/20');
-    assert.equal((await get('bytes=15-')).body.toString(), 'fghij');
-    assert.equal((await get('bytes=-3')).body.toString(), 'hij');
+    assert.equal((await collect(await get('bytes=15-'))).toString(), 'fghij');
+    assert.equal((await collect(await get('bytes=-3'))).toString(), 'hij');
     assert.equal((await get('bytes=10-999')).headers['Content-Range'], 'bytes 10-19/20');
     for (const bad of ['bytes=20-', 'bytes=5-2', 'bytes=0-1,3-4', 'garbage']) {
       const r = await get(bad);

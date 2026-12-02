@@ -1,47 +1,51 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 // Compact room chip for the image studio: shows the room in use ("No room" when none), opens a
 // grid of saved rooms, picking one goes through the same path as a Library 'room' attach.
-// Hidden when the rooms list is empty or the API is missing (older server).
+// Stays visible with "No room" when the saved list is empty; hidden only when the server has no library (404).
 // Lives beside PromptWriterBar, never inside it.
 export default function RoomPicker({ room, busy = false, disabled = false, onPick, onClear }) {
-  const [rooms, setRooms] = useState(null); // null = loading; [] = hide
+  const [rooms, setRooms] = useState([]); // saved rooms; an empty list still shows the chip ("No room")
+  const [off, setOff] = useState(false); // true only when the server has no library (404): chip hidden
   const [open, setOpen] = useState(false);
   const boxRef = useRef(null);
 
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const res = await fetch("/api/bof/library/rooms", { cache: "no-store" });
-        if (!res.ok) throw new Error(String(res.status));
-        const data = await res.json();
-        if (alive) setRooms(Array.isArray(data?.rooms) ? data.rooms : []);
-      } catch {
-        if (alive) setRooms([]);
-      }
-    })();
-    return () => {
-      alive = false;
-    };
+  const load = useCallback(async (alive = () => true) => {
+    try {
+      const res = await fetch("/api/bof/library/rooms", { cache: "no-store" });
+      if (res.status === 404) { if (alive()) setOff(true); return; }
+      if (!res.ok) return; // a passing error keeps what we have
+      const data = await res.json();
+      if (alive()) { setOff(false); setRooms(Array.isArray(data?.rooms) ? data.rooms : []); }
+    } catch {
+      // keep what we have
+    }
   }, []);
+
+  // Load on mount, and again whenever the Library tab (or "Add to rooms") changes the list.
+  useEffect(() => {
+    let live = true;
+    const alive = () => live;
+    load(alive);
+    const onChanged = () => load(alive);
+    window.addEventListener("bof:library-rooms-changed", onChanged);
+    return () => {
+      live = false;
+      window.removeEventListener("bof:library-rooms-changed", onChanged);
+    };
+  }, [load]);
 
   // Refresh when opened, so a room saved a moment ago is there.
   useEffect(() => {
-    if (!open) return;
-    let alive = true;
-    fetch("/api/bof/library/rooms", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (alive && Array.isArray(d?.rooms)) setRooms(d.rooms);
-      })
-      .catch(() => {});
+    if (!open) return undefined;
+    let live = true;
+    load(() => live);
     return () => {
-      alive = false;
+      live = false;
     };
-  }, [open]);
+  }, [open, load]);
 
   useEffect(() => {
     if (!open) return;
@@ -52,7 +56,7 @@ export default function RoomPicker({ room, busy = false, disabled = false, onPic
     return () => document.removeEventListener("mousedown", close);
   }, [open]);
 
-  if (!rooms || rooms.length === 0) return null;
+  if (off) return null;
 
   const imageSrc = (r) => `/api/bof/library/rooms/${encodeURIComponent(r.id)}/image`;
 
@@ -85,6 +89,7 @@ export default function RoomPicker({ room, busy = false, disabled = false, onPic
       <span className="text-[10px] leading-tight text-white/35">Room is used by Auto; Stylist room support coming</span>
       {open && (
         <div className="absolute bottom-full left-0 z-30 mb-2 max-h-72 w-72 overflow-y-auto rounded-xl border border-white/10 bg-[#111] p-2 shadow-2xl">
+          {rooms.length === 0 && <div className="px-1 py-2 text-[11px] text-white/50">No saved rooms yet. Add some in the Library tab.</div>}
           <div className="grid grid-cols-3 gap-2">
             {rooms.map((r) => (
               <button

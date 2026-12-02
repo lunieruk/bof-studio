@@ -5,7 +5,10 @@ const API = '/api/bof';
 
 export const LIBRARY_ATTACH_EVENT = 'bof:library-attach';
 export const SWITCH_TAB_EVENT = 'bof:switch-tab';
-export const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
+// Matches the server: a base64 JSON body must stay under 9 MB, so the picture itself is at most 6.5 MB.
+export const MAX_UPLOAD_BYTES = Math.floor(6.5 * 1024 * 1024);
+export const MAX_ROOM_NAME = 60;
+export const ROOMS_CHANGED_EVENT = 'bof:library-rooms-changed';
 
 const enc = encodeURIComponent;
 
@@ -175,13 +178,20 @@ const jsonOpts = (method, body) => ({
   body: body === undefined ? undefined : JSON.stringify(body),
 });
 
-export const fetchPersonas = async () => (await request(`${API}/personas`)).personas || [];
+export const fetchPersonas = async () => (await request(`${API}/personas?all=1`)).personas || [];
 export const fetchPersonaRefs = (id) => request(personaRefsUrl(id));
 export const fetchRooms = async (status = 'saved') => (await request(roomsUrl(status))).rooms || [];
+/** Tell other parts of the page (the room chip) that the room list changed. No-op outside a browser. */
+export function notifyRoomsChanged() {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(ROOMS_CHANGED_EVENT));
+  }
+}
+const changed = (v) => { notifyRoomsChanged(); return v; };
 export const uploadRoom = async ({ name, imageBase64, note }) =>
-  (await request(`${API}/library/rooms`, jsonOpts('POST', { name, imageBase64: stripDataUrl(imageBase64), note }))).room;
-export const patchRoom = async (id, patch) => (await request(roomUrl(id), jsonOpts('PATCH', patch))).room;
-export const deleteRoom = (id) => request(roomUrl(id), jsonOpts('DELETE', {}));
+  changed((await request(`${API}/library/rooms`, jsonOpts('POST', { name, imageBase64: stripDataUrl(imageBase64), note }))).room);
+export const patchRoom = async (id, patch) => changed((await request(roomUrl(id), jsonOpts('PATCH', patch))).room);
+export const deleteRoom = async (id) => changed(await request(roomUrl(id), jsonOpts('DELETE', {})));
 export const fetchTemplates = (filters) => request(templatesUrl(filters));
 export const fetchTemplate = async (id) => (await request(templateUrl(id))).template;
 

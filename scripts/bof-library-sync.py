@@ -25,7 +25,9 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -628,11 +630,101 @@ def load_json(path, default):
         return default
 
 
+LOCK_STALE_SECONDS = 60
+LOCK_WAIT_SECONDS = 120
+DEFAULT_MAX_BYTES = 600 * 1024 * 1024
+STAGING_PREFIX = '.library-staging'
+
+
+class _NoLock:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class LibraryLock:
+    """rooms/.lock, taken with O_EXCL. Same file and stale timeout (60 s) as the web app's room writes."""
+
+    def __init__(self, library, wait=LOCK_WAIT_SECONDS, stale=LOCK_STALE_SECONDS):
+        self.path = os.path.join(library, 'rooms', '.lock')
+        self.wait, self.stale, self.held = wait, stale, False
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        deadline = time.time() + self.wait
+        while True:
+            try:
+                fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                os.write(fd, str(os.getpid()).encode())
+                os.close(fd)
+                self.held = True
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - os.stat(self.path).st_mtime > self.stale:
+                        os.unlink(self.path)
+                        continue
+                except OSError:
+                    continue
+                if time.time() > deadline:
+                    raise RuntimeError('the library is busy (rooms/.lock held); try again shortly')
+                time.sleep(0.2)
+
+    def __exit__(self, *exc):
+        if self.held:
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+            self.held = False
+
+
+def check_staging(staging, library):
+    """Refuse a staging folder that is not a dedicated sibling of the library (never the library, / or $HOME)."""
+    if not staging or not isinstance(staging, str) or not os.path.isabs(staging):
+        raise ValueError('staging must be an absolute path')
+    st, lib = os.path.realpath(staging), os.path.realpath(library)
+    home = os.path.realpath(os.path.expanduser('~'))
+    if st in ('/', home, lib) or lib.startswith(st + os.sep):
+        raise ValueError('refusing a staging folder that is, or contains, the library or a broad path')
+    if os.path.dirname(st) != os.path.dirname(lib) or not os.path.basename(st).startswith(STAGING_PREFIX):
+        raise ValueError(f'staging must be a {STAGING_PREFIX}* folder next to the library')
+    return st
+
+
+def max_library_bytes(env=None):
+    try:
+        v = int((env if env is not None else os.environ).get('BOF_LIBRARY_MAX_BYTES', ''))
+        return v if v > 0 else DEFAULT_MAX_BYTES
+    except ValueError:
+        return DEFAULT_MAX_BYTES
+
+
+def projected_bytes(staging, library):
+    """Existing library bytes plus what the merge could add: for each staged folder, its growth over the folder it replaces."""
+    total = tree_bytes(library) if os.path.isdir(library) else 0
+    units = []
+    for sub in ('personas', 'rooms'):
+        d = os.path.join(staging, sub)
+        units += [(os.path.join(d, n), os.path.join(library, sub, n)) for n in sorted(os.listdir(d))] if os.path.isdir(d) else []
+    d = os.path.join(staging, 'templates')
+    for date in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        units += [(os.path.join(d, date, n), os.path.join(library, 'templates', date, n)) for n in sorted(os.listdir(os.path.join(d, date)))]
+    for src, dest in units:
+        total += max(0, tree_bytes(src) - (tree_bytes(dest) if os.path.isdir(dest) else 0))
+    return total
+
+
+def remote_quote(*parts):
+    return ' '.join(shlex.quote(p) for p in parts)
+
+
 def merge(staging, library, dry_run, report):
     os.makedirs(library, exist_ok=True)
     for sub in ('personas', 'rooms', 'templates'):
         os.makedirs(os.path.join(library, sub), exist_ok=True)
-    removed = set(load_json(os.path.join(library, 'rooms', '.removed.json'), []))
     # personas
     sdir = os.path.join(staging, 'personas')
     for pid in sorted(os.listdir(sdir)) if os.path.isdir(sdir) else []:
@@ -643,23 +735,25 @@ def merge(staging, library, dry_run, report):
         report['personas_written'] += 1
         if not dry_run:
             swap_dir(src, dest)
-    # rooms
+    # rooms: each decision is taken under the library lock, re-reading .removed.json and room.json at that moment
     sdir = os.path.join(staging, 'rooms')
     for rid in sorted(os.listdir(sdir)) if os.path.isdir(sdir) else []:
         src, dest = os.path.join(sdir, rid), os.path.join(library, 'rooms', rid)
-        if rid in removed:
-            report['rooms_removed_kept'] += 1
-            continue
-        existing = load_json(os.path.join(dest, 'room.json'), None) if os.path.isdir(dest) else None
-        if existing and (existing.get('userEdited') or (existing.get('source') or {}).get('type') in ('studio', 'upload')):
-            report['rooms_protected'] += 1
-            continue
-        if existing and tree_digest(src) == tree_digest(dest):
-            report['rooms_same'] += 1
-            continue
-        report['rooms_written'] += 1
-        if not dry_run:
-            swap_dir(src, dest)
+        with (LibraryLock(library) if not dry_run else _NoLock()):
+            removed = set(load_json(os.path.join(library, 'rooms', '.removed.json'), []))
+            if rid in removed:
+                report['rooms_removed_kept'] += 1
+                continue
+            existing = load_json(os.path.join(dest, 'room.json'), None) if os.path.isdir(dest) else None
+            if existing and (existing.get('userEdited') or (existing.get('source') or {}).get('type') in ('studio', 'upload')):
+                report['rooms_protected'] += 1
+                continue
+            if existing and tree_digest(src) == tree_digest(dest):
+                report['rooms_same'] += 1
+                continue
+            report['rooms_written'] += 1
+            if not dry_run:
+                swap_dir(src, dest)
     # templates
     sdir = os.path.join(staging, 'templates')
     for date in sorted(os.listdir(sdir)) if os.path.isdir(sdir) else []:
@@ -712,19 +806,34 @@ def print_stats(title, stats, sink):
     log(f'  files: {sink.files}, bytes: {fmt_bytes(sink.bytes)} ({sink.bytes})')
 
 
+def ssh_out(host, command):
+    return subprocess.check_output(['ssh', host, command]).decode().strip()
+
+
 def run_mac(args):
     if Image is None:
         sys.exit('Pillow is required (pip install pillow).')
     cfg = json.load(open(expand(args.sources)))
-    host, library, staging = cfg['host'], cfg['library'], cfg['staging']
+    host, library = cfg['host'], cfg['library']
+    if not posixpath.isabs(library) or library.rstrip('/') in ('', '/'):
+        sys.exit('"library" in the sources file must be an absolute server path.')
     stats = new_stats()
     tmpdir = tempfile.mkdtemp(prefix='bof-lib-sync-')
     proc = None
+    staging = work = None
     try:
         if args.dry_run:
             sink = CountSink()
         else:
-            proc = subprocess.Popen(['ssh', host, f'rm -rf {staging} && mkdir -p {staging} && tar -x -C {staging}'], stdin=subprocess.PIPE)
+            # The server makes the staging folder itself, next to the library; nothing from config names it.
+            parent = posixpath.dirname(library.rstrip('/'))
+            template = posixpath.join(parent, STAGING_PREFIX + '-XXXXXX')
+            staging = ssh_out(host, 'mktemp -d ' + shlex.quote(template))
+            if (not posixpath.isabs(staging) or posixpath.dirname(staging) != parent
+                    or not posixpath.basename(staging).startswith(STAGING_PREFIX) or staging.rstrip('/') == library.rstrip('/')):
+                staging = None
+                sys.exit('The server returned an unexpected staging folder; nothing was sent.')
+            proc = subprocess.Popen(['ssh', host, 'tar -x -C ' + shlex.quote(staging)], stdin=subprocess.PIPE)
             sink = TarSink(proc.stdin)
         build_personas(cfg, sink, stats, 'mac')
         build_rooms(cfg, sink, stats, 'mac')
@@ -735,24 +844,42 @@ def run_mac(args):
             if proc.wait() != 0:
                 sys.exit('tar on the server failed; nothing was merged.')
         print_stats('laptop half' + (' (dry run)' if args.dry_run else ''), stats, sink)
-        # server half
-        subprocess.check_call(['scp', '-q', os.path.abspath(__file__), f'{host}:/tmp/bof-library-sync.py'])
-        cfg_remote = ['ssh', host, 'cat > /tmp/bof-library-sync-sources.json']
-        subprocess.run(cfg_remote, input=json.dumps(cfg).encode(), check=True)
-        cmd = f'nice -n 15 python3 /tmp/bof-library-sync.py --mode bof --sources /tmp/bof-library-sync-sources.json' + (' --dry-run' if args.dry_run else '')
-        rc = subprocess.call(['ssh', host, cmd])
-        subprocess.call(['ssh', host, 'rm -f /tmp/bof-library-sync.py /tmp/bof-library-sync-sources.json'])
+        # server half, from a private work folder on the server
+        work = ssh_out(host, 'mktemp -d')
+        if not posixpath.isabs(work) or work == '/':
+            work = None
+            sys.exit('The server returned an unexpected work folder.')
+        script_remote, cfg_remote = posixpath.join(work, 'sync.py'), posixpath.join(work, 'sources.json')
+        subprocess.check_call(['scp', '-q', os.path.abspath(__file__), f'{host}:{script_remote}'])
+        subprocess.run(['ssh', host, 'cat > ' + shlex.quote(cfg_remote)], input=json.dumps(cfg).encode(), check=True)
+        parts = ['nice', '-n', '15', 'python3', script_remote, '--mode', 'bof', '--sources', cfg_remote]
+        if staging:
+            parts += ['--staging', staging]
+        if args.dry_run:
+            parts.append('--dry-run')
+        rc = subprocess.call(['ssh', host, remote_quote(*parts)])
         if rc != 0:
             sys.exit(f'server half failed (exit {rc}).')
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+        if work:
+            subprocess.call(['ssh', host, remote_quote('rm', '-rf', '--', work)])
 
 
 def run_bof(args):
     if Image is None:
         sys.exit('Pillow is required on the server.')
     cfg = json.load(open(expand(args.sources)))
-    library, staging = cfg['library'], cfg['staging']
+    library = cfg['library']
+    if args.dry_run:
+        staging = args.staging or tempfile.mkdtemp(prefix='bof-lib-dry-')
+    else:
+        if not args.staging:
+            sys.exit('--staging is required for a real run (the laptop half makes it with mktemp -d).')
+        try:
+            staging = check_staging(args.staging, library)
+        except ValueError as e:
+            sys.exit(str(e))
     os.makedirs(staging, exist_ok=True)
     stats = new_stats()
     tmpdir = tempfile.mkdtemp(prefix='bof-lib-sync-')
@@ -764,12 +891,11 @@ def run_bof(args):
         print_stats('server half' + (' (dry run)' if args.dry_run else ''), stats, sink)
         if args.dry_run:
             return
-        total_new = tree_bytes(staging)
+        cap = max_library_bytes()
         existing = tree_bytes(library) if os.path.isdir(library) else 0
-        cap = int(cfg.get('budget_bytes', 300 * 1024 * 1024))
-        log(f'staging {fmt_bytes(total_new)}, library now {fmt_bytes(existing)}, budget {fmt_bytes(cap)}')
-        # A refresh swaps folders in place, so what the run adds is at most the staging size (a re-run adds ~0).
-        if total_new > cap or (existing + total_new > cap and existing == 0):
+        projected = projected_bytes(staging, library)
+        log(f'staging {fmt_bytes(tree_bytes(staging))}, library now {fmt_bytes(existing)}, after merge at most {fmt_bytes(projected)}, budget {fmt_bytes(cap)}')
+        if projected > cap:
             sys.exit('Over budget: nothing merged. Staging left in place for inspection.')
         report = new_stats()
         merge(staging, library, False, report)
@@ -780,12 +906,15 @@ def run_bof(args):
         shutil.rmtree(staging, ignore_errors=True)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+        if args.dry_run and not args.staging:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--mode', choices=('mac', 'bof'), default='mac')
     ap.add_argument('--sources', default='~/hq/config/studio-library-sources.json')
+    ap.add_argument('--staging', default=None, help='server half only: the folder the laptop half made with mktemp -d')
     ap.add_argument('--dry-run', action='store_true')
     args = ap.parse_args()
     (run_mac if args.mode == 'mac' else run_bof)(args)

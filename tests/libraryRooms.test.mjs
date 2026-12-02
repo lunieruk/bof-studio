@@ -190,3 +190,63 @@ test('guards: writes need JSON and same-site; oversize bodies are 413', async ()
   await assert.rejects(readJsonBody({ headers: new Map(), text: async () => '{nope' }), { status: 400 });
   assert.deepEqual(await readJsonBody({ headers: new Map(), text: async () => '{"a":1}' }), { a: 1 });
 });
+
+// ---- review fixes: delete order and lock ----
+import { utimesSync } from 'node:fs';
+
+test('delete writes the tombstone BEFORE moving the folder; a failed move takes the tombstone back', async () => {
+  const s = setup();
+  try {
+    s.importRoom('r1', { status: 'saved' });
+    s.importRoom('r2', { status: 'saved' });
+    const { promises: real } = await import('node:fs');
+    const calls = [];
+    const spy = new Proxy(real, { get: (t, k) => (k === 'rename'
+      ? async (a, b) => { calls.push(`rename:${path.basename(String(b)).replace(/\.tmp-.*/, '.tmp')}`); return t.rename(a, b); }
+      : t[k]) });
+    await deleteRoom('r1', { env: s.env, fs: spy });
+    const i = calls.findIndex((c) => c.startsWith('rename:.removed.json'));
+    const j = calls.findIndex((c) => c.startsWith('rename:r1-'));
+    assert.ok(i >= 0 && j >= 0 && i < j, calls.join());
+    assert.deepEqual(JSON.parse(readFileSync(path.join(s.root, 'rooms', '.removed.json'), 'utf8')), ['r1']);
+    // failing move
+    const failing = new Proxy(real, { get: (t, k) => (k === 'rename'
+      ? async (a, b) => { if (/\.trash/.test(String(b))) throw new Error('boom'); return t.rename(a, b); }
+      : t[k]) });
+    await assert.rejects(deleteRoom('r2', { env: s.env, fs: failing }), /boom/);
+    assert.deepEqual(JSON.parse(readFileSync(path.join(s.root, 'rooms', '.removed.json'), 'utf8')), ['r1'], 'r2 tombstone rolled back');
+    assert.ok(existsSync(path.join(s.root, 'rooms', 'r2')));
+    assert.ok(!existsSync(path.join(s.root, 'rooms', '.lock')), 'lock released after failure');
+  } finally { s.clean(); }
+});
+
+test('room writes take rooms/.lock: a held lock makes them wait, a stale one is taken over, lock is gone afterwards', async () => {
+  const s = setup();
+  try {
+    s.importRoom('r1', { status: 'saved' });
+    const lock = path.join(s.root, 'rooms', '.lock');
+    writeFileSync(lock, '1');
+    const p = patchRoom('r1', { name: 'Waited' }, { env: s.env, lock: { pollMs: 10, waitMs: 2000 } });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal((await listRooms({ env: s.env }))[0].name, 'Room r1', 'not written while the lock is held');
+    rmSync(lock);
+    assert.equal((await p).name, 'Waited');
+    writeFileSync(lock, '1');
+    const old = new Date(Date.now() - 120000);
+    utimesSync(lock, old, old);
+    await patchRoom('r1', { name: 'After stale' }, { env: s.env });
+    assert.ok(!existsSync(lock));
+    // parallel patches never lose an update
+    await Promise.all(['a', 'b', 'c'].map((n) => patchRoom('r1', { note: n }, { env: s.env, lock: { pollMs: 5 } })));
+    assert.ok(['a', 'b', 'c'].includes((await listRooms({ env: s.env }))[0].note));
+  } finally { s.clean(); }
+});
+
+test('upload over 6.5 MB is refused with the clear message; room name over 60 is refused', async () => {
+  const s = setup();
+  try {
+    const big = Buffer.concat([PNG, Buffer.alloc(7 * 1024 * 1024)]);
+    await assert.rejects(createRoom({ name: 'x', imageBase64: b64(big) }, { env: s.env, loadSharp: fakeSharp(), statfs: FREE }), (e) => e.status === 413 && /max 6\.5 MB/.test(e.message));
+    await assert.rejects(createRoom({ name: 'y'.repeat(61), imageBase64: b64(PNG) }, { env: s.env, loadSharp: fakeSharp(), statfs: FREE }), { status: 400 });
+  } finally { s.clean(); }
+});
