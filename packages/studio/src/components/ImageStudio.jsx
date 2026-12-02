@@ -12,6 +12,7 @@ import MobileGenerationActions, {
 } from "./MobileGenerationActions.jsx";
 import {
   t2iModels,
+  i2iModels,
   getAspectRatiosForModel,
   getResolutionsForModel,
   getQualityFieldForModel,
@@ -58,6 +59,8 @@ import {
   promptMediaButtonClassName,
 } from "./prompt/PromptComposer.jsx";
 import PromptWriterBar from "./prompt/PromptWriterBar.jsx";
+import CatalogueModelPicker, { useModelCatalogue } from "./prompt/CatalogueModelPicker.jsx";
+import { registerCatalogueEntry } from "../catalogueAdapter.js";
 import { faceFirst, withFace } from "../promptWriter.js";
 import en from "../messages/en/imageStudio.json";
 import zh from "../messages/zh/imageStudio.json";
@@ -658,7 +661,7 @@ const PROVIDER_LOGOS = {
 
 const invertLogos = ['openai', 'blackforest', 'runway', 'ideogram', 'lightricks', 'grok'];
 
-function ModelDropdown({ selectedModel, onSelect, onClose, copy }) {
+function LegacyModelDropdown({ selectedModel, onSelect, onClose, copy }) {
   const t = copy.modelDropdown;
   const [search, setSearch] = useState("");
   const selectedEntry = imageModelPickerEntryByVariantId.get(selectedModel);
@@ -938,6 +941,38 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy }) {
         </div>
       </div>
     </div>
+  );
+}
+
+// BOF model catalogue: the Magnific-style picker fed by /api/bof/catalogue. If that call fails, or
+// returns nothing, the old static list above is shown instead (rollback: see docs/bof-model-catalogue.md).
+const imageCatalogueTargets = {
+  lists: { t2i: t2iModels, i2i: i2iModels },
+  catalog: imageModelCatalog,
+  entryByVariantId: imageModelPickerEntryByVariantId,
+};
+function pickImageCatalogueEntry(entry) {
+  // Models the studio already knew keep their old controls; any other row is registered on the fly.
+  for (const id of entry.legacyEndpoints || []) {
+    const known = imageModelPickerEntryByVariantId.get(id);
+    if (known) return known;
+  }
+  return registerCatalogueEntry(imageCatalogueTargets, entry);
+}
+
+function ModelDropdown(props) {
+  const cat = useModelCatalogue("image");
+  if (cat.status === "loading") return <div className="text-xs text-white/40 p-6 text-center">Loading models…</div>;
+  if (cat.status !== "ready") return <LegacyModelDropdown {...props} />;
+  return (
+    <CatalogueModelPicker
+      kind="image"
+      data={cat.data}
+      setStars={cat.setStars}
+      selectedModel={props.selectedModel}
+      onClose={props.onClose}
+      onPick={(entry) => props.onSelect(pickImageCatalogueEntry(entry))}
+    />
   );
 }
 
@@ -1874,7 +1909,7 @@ export default function ImageStudio({
                 {dropdownOpen === "model" && (
                   <PromptPopover
                     onClick={(e) => e.stopPropagation()}
-                    className="w-[calc(100vw-2rem)] md:w-[480px] max-w-md md:max-w-none max-h-[70vh]"
+                    className="w-[calc(100vw-2rem)] md:w-[720px] max-w-md md:max-w-none max-h-[70vh]"
                   >
                     <PromptPopoverHeader>{copy.popovers.model}</PromptPopoverHeader>
                     <ModelDropdown

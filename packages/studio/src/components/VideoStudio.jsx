@@ -13,6 +13,8 @@ import MobileGenerationActions, {
 } from "./MobileGenerationActions.jsx";
 import {
   t2vModels,
+  i2vModels,
+  v2vModels,
   getAspectRatiosForVideoModel,
   getDurationsForModel,
   getResolutionsForVideoModel,
@@ -28,6 +30,8 @@ import {
   videoModelMenuEntries as videoModelPickerEntries,
   videoModelMenuEntryByVariantId as videoModelPickerEntryByVariantId,
 } from "../modelFamilies.js";
+import CatalogueModelPicker, { useModelCatalogue } from "./prompt/CatalogueModelPicker.jsx";
+import { registerCatalogueEntry } from "../catalogueAdapter.js";
 import { getSeedanceEndpointResolution, getSeedanceToolConfiguration } from "../seedanceModels.js";
 import { getVeoToolConfiguration } from "../veoModels.js";
 import { getGroupedVideoConfiguration, getGroupedVideoCopyKey, getGroupedVideoVariantOptions } from "../groupedVideoModels.js";
@@ -442,7 +446,7 @@ function seedanceToolLabel(tool, copy, includeAction = false) {
   ].filter(Boolean).join(" · ");
 }
 
-function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
+function LegacyModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
   const [search, setSearch] = useState("");
   const selectedEntry = videoModelPickerEntryByVariantId.get(selectedModel);
   const selectedModelProvider = selectedEntry?.family.provider || "all";
@@ -763,6 +767,39 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
     </div>
   );
 }
+
+// BOF model catalogue: the Magnific-style picker fed by /api/bof/catalogue. If that call fails, or
+// returns nothing, the old static list is shown instead (rollback: see docs/bof-model-catalogue.md).
+const videoCatalogueTargets = {
+  lists: { t2v: t2vModels, i2v: i2vModels, v2v: v2vModels },
+  catalog: videoModelCatalog,
+  entryByVariantId: videoModelPickerEntryByVariantId,
+};
+function pickVideoCatalogueEntry(entry) {
+  // Models the studio already knew keep their old controls; any other row is registered on the fly.
+  for (const id of entry.legacyEndpoints || []) {
+    const known = videoModelPickerEntryByVariantId.get(id);
+    if (known) return known;
+  }
+  return registerCatalogueEntry(videoCatalogueTargets, entry);
+}
+
+function ModelDropdown(props) {
+  const cat = useModelCatalogue("video");
+  if (cat.status === "loading") return <div className="text-xs text-white/40 p-6 text-center">Loading models…</div>;
+  if (cat.status !== "ready") return <LegacyModelDropdown {...props} />;
+  return (
+    <CatalogueModelPicker
+      kind="video"
+      data={cat.data}
+      setStars={cat.setStars}
+      selectedModel={props.selectedModel}
+      onClose={props.onClose}
+      onPick={(entry) => props.onSelect(pickVideoCatalogueEntry(entry))}
+    />
+  );
+}
+
 
 // ── Control button ────────────────────────────────────────────────────────────
 
@@ -2987,7 +3024,7 @@ export default function VideoStudio({
                 {openDropdown === "model" && (
                   <PromptPopover
                     onClick={(e) => e.stopPropagation()}
-                    className="w-[calc(100vw-2rem)] md:w-[480px] max-w-md md:max-w-none max-h-[70vh]"
+                    className="w-[calc(100vw-2rem)] md:w-[720px] max-w-md md:max-w-none max-h-[70vh]"
                     fitViewport={Boolean(groupedConfiguration)}
                     solid={Boolean(groupedConfiguration)}
                   >
