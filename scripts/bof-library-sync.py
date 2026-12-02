@@ -651,6 +651,31 @@ class _NoLock:
         return False
 
 
+def read_token(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ''
+
+
+def holder_alive(token):
+    """False only when the token's pid is known dead on this machine (empty token counts as dead once stale)."""
+    if not token:
+        return False
+    try:
+        pid = int(token.split('-')[0])
+    except ValueError:
+        return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 class LibraryLock:
     """rooms/.lock, taken with O_EXCL. Same file and stale timeout (60 s) as the web app's room writes."""
 
@@ -671,10 +696,17 @@ class LibraryLock:
                 return self
             except FileExistsError:
                 try:
-                    if time.time() - os.stat(self.path).st_mtime > self.stale:
-                        # rename is atomic: only one contender takes over a stale lock; a live lock is never unlinked
+                    seen = read_token(self.path)
+                    # only a lock whose holder process is gone is taken over; a live holder is never displaced
+                    if time.time() - os.stat(self.path).st_mtime > self.stale and not holder_alive(seen):
                         aside = f'{self.path}.stale-{os.getpid()}-{time.time_ns()}'
                         os.rename(self.path, aside)
+                        if read_token(aside) != seen:
+                            # we moved a fresh lock someone else just took: put it back (link fails if a newer one exists)
+                            try:
+                                os.link(aside, self.path)
+                            except OSError:
+                                pass
                         os.unlink(aside)
                         continue
                 except OSError:

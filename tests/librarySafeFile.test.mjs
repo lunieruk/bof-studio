@@ -183,32 +183,33 @@ test('withLibraryLock: runs one at a time, takes over a stale lock, times out as
     // busy
     wf2(path2.join(root, 'rooms', '.lock'), '1');
     await assert.rejects(withLibraryLock(defaultFs, root, async () => 1, { waitMs: 60, pollMs: 10 }), { status: 503, code: 'busy' });
-    // stale
+    // stale: only a dead holder's lock is taken over
+    wf2(path2.join(root, 'rooms', '.lock'), '2147483000-1-dead');
     const old = new Date(Date.now() - 120000);
     (await import('node:fs')).utimesSync(path2.join(root, 'rooms', '.lock'), old, old);
     assert.equal(await withLibraryLock(defaultFs, root, async () => 'ok', { pollMs: 5 }), 'ok');
   } finally { rm2(root, { recursive: true, force: true }); }
 });
 
-test('withLibraryLock: a late holder never removes a lock another process took over', async () => {
-  const { withLibraryLock } = await import('../lib/bof/library/safeFile.js');
+test('withLibraryLock: a live holder is never displaced; a dead holder lock is taken over', async () => {
+  const { withLibraryLock, holderAlive } = await import('../lib/bof/library/safeFile.js');
   const root = mkdtempSync(path.join(os.tmpdir(), 'lib-lock-own-'));
-  const lock = path.join(root, 'rooms', '.lock');
-  let bHeld = null;
-  await withLibraryLock(fs, root, async () => {
-    // A overruns: its lock now looks stale, and B takes over while A is still inside.
-    await fs.utimes(lock, new Date(0), new Date(0));
-    let releaseB;
-    const bDone = withLibraryLock(fs, root, async () => { bHeld = await fs.readFile(lock, 'utf8'); await new Promise((r) => { releaseB = r; }); });
-    while (!bHeld) await new Promise((r) => setTimeout(r, 5));
-    // leaving A's callback now; A's release must leave B's lock in place
-    setTimeout(async () => {
-      assert.equal(await fs.readFile(lock, 'utf8'), bHeld);
-      releaseB();
-    }, 20);
-    globalThis.__bDone = bDone;
-  });
-  await globalThis.__bDone;
-  assert.deepEqual(readdirSync(path.join(root, 'rooms')).filter((f) => f.startsWith('.lock')), []);
+  const dir = path.join(root, 'rooms');
+  mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, '.lock');
+  // live holder (this process), old mtime: must NOT be taken over -> busy
+  writeFileSync(lock, `${process.pid}-1-live`);
+  await fs.utimes(lock, new Date(0), new Date(0));
+  await assert.rejects(withLibraryLock(fs, root, async () => {}, { waitMs: 150, pollMs: 20 }), (e) => e.status === 503);
+  assert.equal((await fs.readFile(lock, 'utf8')), `${process.pid}-1-live`);
+  // dead holder (pid that does not exist), old mtime: taken over, and released cleanly
+  const dead = 2147483000;
+  assert.equal(holderAlive(`${dead}-1-x`), false);
+  writeFileSync(lock, `${dead}-1-dead`);
+  await fs.utimes(lock, new Date(0), new Date(0));
+  let ran = false;
+  await withLibraryLock(fs, root, async () => { ran = true; assert.notEqual(await fs.readFile(lock, 'utf8'), `${dead}-1-dead`); }, { waitMs: 500, pollMs: 20 });
+  assert.ok(ran);
+  assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith('.lock')), []);
   rmSync(root, { recursive: true, force: true });
 });

@@ -149,7 +149,12 @@ with m.LibraryLock(lib):
     except RuntimeError:
         res['busy'] = 'raised'
 res['released'] = not os.path.exists(lock)
-open(lock, 'w').write('9'); old = time.time() - 120; os.utime(lock, (old, old))
+open(lock, 'w').write(f'{os.getpid()}-1-live'); old = time.time() - 120; os.utime(lock, (old, old))
+try:
+    m.LibraryLock(lib, wait=0.3).__enter__(); res['live_kept'] = 'no'
+except RuntimeError:
+    res['live_kept'] = open(lock).read() == f'{os.getpid()}-1-live'
+open(lock, 'w').write('2147483000-1-dead'); os.utime(lock, (old, old))
 with m.LibraryLock(lib, wait=1):
     res['stale_taken'] = True
 # tombstone written after the sync started (stands for a delete that raced it): merge must see it
@@ -160,7 +165,7 @@ rep = collections.defaultdict(int)
 m.merge(st, lib, False, rep)
 res['kept_removed'] = rep['rooms_removed_kept']; res['not_written'] = not os.path.exists(os.path.join(lib, 'rooms', 'late')); res['lock_gone'] = not os.path.exists(lock)
 print(json.dumps(res))`);
-    assert.deepEqual(out, { held: true, busy: 'raised', released: true, stale_taken: true, kept_removed: 1, not_written: true, lock_gone: true });
+    assert.deepEqual(out, { held: true, busy: 'raised', released: true, live_kept: true, stale_taken: true, kept_removed: 1, not_written: true, lock_gone: true });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

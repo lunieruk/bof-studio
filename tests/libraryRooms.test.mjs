@@ -231,7 +231,7 @@ test('room writes take rooms/.lock: a held lock makes them wait, a stale one is 
     assert.equal((await listRooms({ env: s.env }))[0].name, 'Room r1', 'not written while the lock is held');
     rmSync(lock);
     assert.equal((await p).name, 'Waited');
-    writeFileSync(lock, '1');
+    writeFileSync(lock, '2147483000-1-dead');
     const old = new Date(Date.now() - 120000);
     utimesSync(lock, old, old);
     await patchRoom('r1', { name: 'After stale' }, { env: s.env });
