@@ -155,7 +155,7 @@ test('Auto: stale warning only while the box holds @image_ numbers; no stored li
 test('Auto: the labelled picture list survives a reload and tolerates junk', () => {
   const storage = memStore();
   saveAutoLabels(storage, { urls: ['a', 'b'] });
-  assert.deepEqual(loadAutoLabels(storage), { urls: ['a', 'b'] });
+  assert.deepEqual(loadAutoLabels(storage), { urls: ['a', 'b'], face: null });
   saveAutoLabels(storage, null);
   assert.equal(loadAutoLabels(storage), null);
   storage.setItem(AUTO_LABELS_KEY, '{bad');
@@ -172,4 +172,42 @@ test('Auto: pictureStrip pairs each label with its link; unknown is flagged', ()
     { n: 2, label: 'not identified', role: 'unknown', url: 'u2', unknown: true },
   ]);
   assert.deepEqual(pictureStrip(null, []), []);
+});
+
+// ---------- review fixes (2 Dec 2026) ----------
+import { autoRecordMatches } from '../packages/studio/src/promptWriter.js';
+
+test('fix 6: a re-uploaded face link for the same persona is not a picture change; anything else is', () => {
+  const rec = { urls: ['face-old', 'coat', 'jeans'], face: { id: 'chelsea', n: 1 } };
+  const chelsea = { id: 'chelsea', name: 'Chelsea', url: 'face-new' };
+  const stale = (urls, pf) => autoPicturesStale({ record: rec, prompt: 'Use @image_1', urls, mode: 'auto', personaFace: pf });
+  assert.equal(stale(['face-new', 'coat', 'jeans'], chelsea), false);
+  assert.equal(autoRecordMatches(rec, ['face-new', 'coat', 'jeans'], chelsea), true);
+  assert.equal(stale(['face-new', 'jeans', 'coat'], chelsea), true); // other slots by value
+  assert.equal(stale(['face-new', 'coat', 'jeans'], { ...chelsea, id: 'maddie' }), true); // another persona
+  assert.equal(stale(['face-new', 'coat', 'jeans'], null), true); // no persona attached
+  assert.equal(stale(['face-new', 'coat'], chelsea), true);
+  assert.equal(autoPicturesStale({ record: { urls: ['a', 'b'], face: null }, prompt: '@image_1', urls: ['x', 'b'], mode: 'auto', personaFace: chelsea }), true);
+});
+
+test('fix 6: the face slot survives a save and reload; junk face data is dropped', () => {
+  const storage = memStore();
+  saveAutoLabels(storage, { urls: ['a', 'b'], face: { id: 'chelsea', n: 1 } });
+  assert.deepEqual(loadAutoLabels(storage), { urls: ['a', 'b'], face: { id: 'chelsea', n: 1 } });
+  storage.setItem(AUTO_LABELS_KEY, JSON.stringify({ urls: ['a'], face: { id: 3, n: 'x' } }));
+  assert.deepEqual(loadAutoLabels(storage), { urls: ['a'], face: null });
+});
+
+test('fix 8: with no stored list, the stale warning stays limited to Auto (never Write or Stylist)', () => {
+  for (const mode of ['write', 'stylist']) {
+    assert.equal(autoPicturesStale({ record: null, prompt: 'Use @image_1 for her face', urls: ['a'], mode }), false);
+  }
+});
+
+test('fix 7: only an image-target result changes the saved Auto record; video writes leave it alone', async () => {
+  const { autoRecordAfterApply } = await import('../packages/studio/src/promptWriter.js');
+  assert.equal(autoRecordAfterApply({ mode: 'write', target: 'video' }, ['v'], null), undefined);
+  assert.equal(autoRecordAfterApply({ mode: 'write', target: 'image' }, ['a'], null), null);
+  assert.equal(autoRecordAfterApply({ mode: 'stylist', target: 'image' }, ['a'], null), null);
+  assert.deepEqual(autoRecordAfterApply({ mode: 'auto', target: 'image' }, ['a', 'b'], { id: 'chelsea', n: 1 }), { urls: ['a', 'b'], face: { id: 'chelsea', n: 1 } });
 });

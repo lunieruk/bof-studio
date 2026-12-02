@@ -146,22 +146,41 @@ export function labelsStale(labelledUrls, urls) {
 }
 
 /**
+ * Same picture list as when the labels were written? Every slot compares by value, except the
+ * persona's face slot: the studio re-uploads her face on every reload (a new link), so a different
+ * link there for the SAME persona still counts as unchanged.
+ */
+export function autoRecordMatches(record, urls, personaFace) {
+  const list = Array.isArray(urls) ? urls : [];
+  if (!record || !Array.isArray(record.urls) || record.urls.length !== list.length) return false;
+  const faceSlot = record.face && personaFace?.id === record.face.id && list[record.face.n - 1] === personaFace.url
+    ? record.face.n - 1
+    : -1;
+  return record.urls.every((u, i) => i === faceSlot || u === list[i]);
+}
+
+/**
  * Auto: should the bar show "Pictures changed since this prompt was written"? Only while the box
  * still holds @image_ numbers. With a stored list, compare by value; with none (e.g. a reload
  * before this was stored), an Auto box with @image_ numbers can't be trusted either.
+ * Decision (orchestrator, 2 Dec 2026): with no stored list the warning stays limited to Auto mode.
+ * It is NOT extended to Write or Stylist prompts, because Haris ruled that Stylist behaves exactly
+ * as before; the main path (an Auto write followed by a picture change) is covered by the record.
  */
-export function autoPicturesStale({ record, prompt, urls, mode }) {
+export function autoPicturesStale({ record, prompt, urls, mode, personaFace = null }) {
   if (typeof prompt !== 'string' || !prompt.includes('@image_')) return false;
-  if (record && Array.isArray(record.urls)) return labelsStale(record.urls, urls);
+  if (record && Array.isArray(record.urls)) return !autoRecordMatches(record, urls, personaFace);
   return mode === 'auto';
 }
 
-/** The picture list an Auto prompt was written for, kept across reloads. */
+/** The picture list an Auto prompt was written for ({ urls, face: { id, n } | null }), kept across reloads. */
 export function loadAutoLabels(storage) {
   try {
     const raw = storage?.getItem(AUTO_LABELS_KEY);
     const r = raw ? JSON.parse(raw) : null;
-    return r && Array.isArray(r.urls) && r.urls.every((u) => typeof u === 'string') ? { urls: r.urls } : null;
+    if (!r || !Array.isArray(r.urls) || !r.urls.every((u) => typeof u === 'string')) return null;
+    const face = r.face && typeof r.face.id === 'string' && Number.isInteger(r.face.n) && r.face.n >= 1 ? { id: r.face.id, n: r.face.n } : null;
+    return { urls: r.urls, face };
   } catch {
     return null;
   }
@@ -169,11 +188,21 @@ export function loadAutoLabels(storage) {
 
 export function saveAutoLabels(storage, record) {
   try {
-    if (record) storage?.setItem(AUTO_LABELS_KEY, JSON.stringify({ urls: record.urls }));
+    if (record) storage?.setItem(AUTO_LABELS_KEY, JSON.stringify({ urls: record.urls, face: record.face || null }));
     else storage?.removeItem(AUTO_LABELS_KEY);
   } catch {
     // private mode / quota
   }
+}
+
+/**
+ * The Auto record after a written prompt is applied: undefined = leave it alone (a VIDEO write,
+ * which must not wipe the image bar's record); null = clear it (any other image write);
+ * otherwise the new record for an Auto write.
+ */
+export function autoRecordAfterApply(result, urls, face) {
+  if (result?.target === 'video') return undefined;
+  return result?.mode === 'auto' ? { urls: [...(Array.isArray(urls) ? urls : [])], face: face || null } : null;
 }
 
 /** Auto: one strip item per picture, with the link it was labelled from (for the thumbnail). */

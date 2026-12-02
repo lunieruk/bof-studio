@@ -34,6 +34,7 @@ import {
   autoPicturesStale,
   loadAutoLabels,
   saveAutoLabels,
+  autoRecordAfterApply,
   pictureStrip,
 } from "../../promptWriter.js";
 
@@ -163,11 +164,14 @@ export default function PromptWriterBar({
   );
 
   const applyResult = useCallback(
-    (result, brief, urls) => {
-      // Auto: remember which pictures the @image numbers belong to; any other write clears it.
-      const record = result.mode === "auto" ? { urls: [...(urls || [])] } : null;
-      saveAutoLabels(window.localStorage, record);
-      setAutoRecord(record);
+    (result, brief, urls, face) => {
+      // Auto: remember which pictures the @image numbers belong to (and which slot holds the
+      // persona's face); any other IMAGE write clears it. Video writes never touch it.
+      const record = autoRecordAfterApply(result, urls, face);
+      if (record !== undefined) {
+        saveAutoLabels(window.localStorage, record);
+        setAutoRecord(record);
+      }
       history.current = { brief, written: result.prompt };
       setPrompt(result.prompt);
       setCanUndo(true);
@@ -191,6 +195,8 @@ export default function PromptWriterBar({
       }
       const id = ++requestId.current;
       const snapshot = { prompt: live.current.prompt, urls };
+      const facePic = facePictureFor(personaFace, urls);
+      const face = facePic ? { id: personaFace.id, n: facePic } : null;
       setBusyBoth(true);
       setStatus(null);
       setHeld(null);
@@ -215,13 +221,13 @@ export default function PromptWriterBar({
           strip: result.mode === "auto" ? pictureStrip(result.pictures, urls) : null,
         });
         if (shouldHold({ snapshot, current: live.current })) {
-          setHeld({ result, brief, urls, reason: "changed" });
+          setHeld({ result, brief, urls, face, reason: "changed" });
           toast("Your prompt or pictures changed while it was writing. The written prompt is waiting for you.");
         } else if (result.needs_check) {
           // Auto fails closed: any doubt about a label means Haris looks before it goes in the box.
-          setHeld({ result, brief, urls, reason: "check" });
+          setHeld({ result, brief, urls, face, reason: "check" });
         } else {
-          applyResult(result, brief, urls);
+          applyResult(result, brief, urls, face);
         }
       } catch (err) {
         if (id !== requestId.current) return;
@@ -304,7 +310,7 @@ export default function PromptWriterBar({
 
   const controlsDisabled = disabled || busy || !!personaBusy;
   const selectedPersona = personas.find((p) => p.id === (personaFace?.id ?? prefs.persona)) || null;
-  const autoStale = target !== "video" && autoPicturesStale({ record: autoRecord, prompt, urls: imageUrls, mode });
+  const autoStale = target !== "video" && autoPicturesStale({ record: autoRecord, prompt, urls: imageUrls, mode, personaFace });
   const faceLabel = personaBusy ? `Attaching ${personaBusy}…` : personaFace ? personaFace.name : "Face: none";
 
   return (
@@ -449,7 +455,7 @@ export default function PromptWriterBar({
                 ? "A written prompt is ready. Check the picture labels and warnings below before using it."
                 : "A written prompt is ready, but your prompt or pictures changed meanwhile."}
             </span>
-            <button type="button" onClick={() => applyResult(held.result, held.brief, held.urls)} className="font-semibold text-[#22d3ee] hover:underline">
+            <button type="button" onClick={() => applyResult(held.result, held.brief, held.urls, held.face)} className="font-semibold text-[#22d3ee] hover:underline">
               Apply written prompt
             </button>
             <button type="button" onClick={() => setHeld(null)} className="text-white/40 hover:text-white/70">
