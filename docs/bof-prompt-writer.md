@@ -1,6 +1,6 @@
 # BOF Studio prompt writer
 
-A "Write prompt" strip under the prompt box in the Image and Video studios. Claude, Grok or Gemini writes the prompt, it lands in the box, Haris edits it, Generate is unchanged.
+A "Write prompt" strip under the prompt box in the Image and Video studios. Claude (API key or Haris's subscription), Grok or Gemini writes the prompt, it lands in the box, Haris edits it, Generate is unchanged.
 
 - **Write**: Haris says what he wants (and may attach pictures); the writer returns one paste-ready prompt for the generator he is using.
 - **Stylist** (images only): Haris types a product in his own words; the writer fills outfit slots from the styling rulebook and the app assembles the full prompt. The app, not the model, writes the reference lines (`Use @image_N for her face...`), the jewellery and hair line, the bedroom setting (with "plain white phone case") and the ending.
@@ -13,7 +13,7 @@ Code: `lib/bof/prompt-writer/` (no `next/*` imports), route `app/api/bof/prompt/
 `GET /api/bof/prompt` lists writers (`available`, `reason`) and the caps. `POST /api/bof/prompt` body:
 `{ mode: "write"|"stylist"|"auto", target: "image"|"video", writer, model, brief, image_urls[], model_name, face_picture? }`.
 Success: `{ ok, prompt, notes, warnings[], usage, cost_usd, cost_note, ms, model, rulebook_version, fixed_blocks_version }`. Auto adds `pictures[]` (`{ n, role, label, slot?, noun?, of? }` for every picture), `auto_version` and `needs_check`.
-Errors: `{ detail, error, code }` with codes `bad_request` 400, `image_unreadable` 400, `cost_cap` 402, `cross_site` 403, `refusal` 422, `daily_cap` 429, `busy` 429 (Gemini queue full), `provider_error` / `bad_format` / `truncated` 502, `writer_unavailable` 503, `timeout` 504. `bad_format` also returns `raw`.
+Errors: `{ detail, error, code }` with codes `bad_request` 400, `image_unreadable` 400, `cost_cap` 402, `cross_site` 403, `refusal` 422, `daily_cap` 429, `busy` 429 (Gemini or Claude-subscription queue full), `provider_error` / `bad_format` / `truncated` 502, `writer_unavailable` 503, `timeout` 504. `bad_format` also returns `raw`.
 
 ## Environment variables (names only)
 
@@ -33,6 +33,10 @@ Errors: `{ detail, error, code }` with codes `bad_request` 400, `image_unreadabl
 | `BOF_PROMPT_PRICES_JSON` | price overrides, e.g. `{"grok-4.7":{"in":2,"out":6}}` | built-in table |
 | `BOF_PROMPT_IMAGE_HOSTS` | extra hosts pictures may be fetched from (comma list) | `vidlab.ai` and subdomains |
 | `BOF_STUDIO_MEDIA_DIR` | where the log is written | `.bof-media` |
+| `BOF_CLAUDE_SUB_ENABLED` | `1` shows "Claude Opus 5.5 (your subscription)" in the picker | off (hidden) |
+| `BOF_CLAUDE_OAUTH_TOKEN_FILE` | path to a file holding the `claude setup-token` login token (file only, never the value in env) | none (writer greyed out) |
+| `BOF_CLAUDE_BIN` | path to the `claude` binary | `claude` |
+| `BOF_PROMPT_DEFAULT_WRITER` | writer id the picker and a writer-less request default to, e.g. `claude-sub` (unknown or hidden id: ignored) | Claude Opus 5.5 |
 
 ## Spend control
 
@@ -49,6 +53,17 @@ Uploaded pictures are remote (VidLab links). Only https links on `vidlab.ai`, it
 ## Gemini via agy
 
 agy gets a whole task in a throwaway folder (`TASK.md` plus the pictures), started with `--sandbox --mode plan`, no shell, no permission-skipping flag, a scrubbed environment, detached (the whole process group is killed on timeout). One run at a time plus one queued. Measured 1 Dec 2026 on the Mac (agy 1.5.21): reading files inside the folder works with no prompt; reading a file outside it is auto-denied in headless mode. `--disable-slash-commands` turns `--mode plan` into a no-op, so it is not passed. If agy reports an authentication error, Gemini is marked unavailable until the server restarts.
+
+## Claude on the subscription (`claude-sub`)
+
+Why: Haris pays for Claude Max, so prompts written through his subscription have no per-call charge, where the API key costs per write. Anthropic allows the unmodified Claude Code binary with the user's own login in scripts (`claude setup-token` makes a `CLAUDE_CODE_OAUTH_TOKEN` "for CI pipelines and scripts"). So the server only ever **spawns the real `claude` binary**; the token is never used in our own HTTP calls.
+
+- **Route.** Adapter `adapters/claudeCode.js`, modelled on the agy one: a throwaway folder with `TASK.md` (system + user text) and `picture-N.<ext>` (each picture keeps its own number), then `claude -p "<read TASK.md and the pictures, reply with the tagged answer only>" --output-format json --model claude-opus-5-5 --tools Read --allowedTools Read --setting-sources "" --strict-mcp-config --no-session-persistence`, cwd = the folder, stdin ignored, no shell, detached; the whole process group is killed at 170 s (inside the browser's 180 s wait). The folder is removed afterwards. `--bare` is not used: it never reads a subscription login.
+- **Environment.** Every `*KEY`/`*TOKEN`/`*SECRET`/`*PASSWORD`/`*CREDENTIAL`/`*COOKIE` variable and every `ANTHROPIC_*`/`CLAUDE_CODE_*` variable is dropped (so `ANTHROPIC_API_KEY` can never make the CLI fall back to paid API billing); then `CLAUDE_CODE_OAUTH_TOKEN` is set from the token file (trimmed). The token never appears in arguments, logs, error messages or answers (an answer that contains it is refused).
+- **Output.** `result` is the answer; `is_error`, bad JSON or an empty result is `provider_error`. `total_cost_usd` in the CLI's output is notional on a subscription and is ignored: `cost_usd` is `null`, `cost_note` "Claude Max subscription, no per-call charge", and the call reserves nothing against the per-call or daily cap. No server-side refusal fallback.
+- **Login expired.** "Failed to authenticate" / a 401 marks the writer unavailable ("Claude subscription login on this server has expired or been revoked") until the server restarts. Fix: make a new token with `claude setup-token`, put it in the token file, restart.
+- **Queue.** One running plus one queued, then `busy` 429. No daily request count (the plan's own limits apply).
+- **Auto.** Labelling accuracy is measured per writer route and model (`AUTO_MEASURED_MODELS` holds `"<writer>:<model>"` keys). `claude-sub` is not in it yet, so its Auto results are held with the "not been measured" warning until `node scripts/auto-label-eval.mjs <folder> --writer claude-sub` has been run on bof-01 and the key `claude-sub:claude-opus-5-5` added.
 
 ## Updating the styling rulebook
 
@@ -88,10 +103,10 @@ Why: with a face and several product photos, a wrong picture number names the wr
 - **The brief tells it** that product photos often show a different model wearing the product, that she is not Chelsea and not the product, to name the garment being sold and to treat the other clothes in that photo as styling.
 - **Fail closed.** A missing, repeated, unreadable or `unknown` line gets no reference line and a warning naming the picture. With `face_picture` the app fixes the face; any other face claim is unknown. Two products in the same slot, the same noun twice, a product not in the outfit, a note of Haris's that does not match, or the writer reporting a `<conflicts>` line all warn. Any warning sets `needs_check`, and the bar holds the prompt behind "Apply written prompt" instead of putting it in the box.
 - **Haris's notes.** "picture 6 is the bag" (also pic/photo/image/@image_6, digits or one to eight) is passed to the writer as a claim to check against the photo, never used to rewrite a number.
-- **Writers.** Labelling is measured only for `AUTO_MEASURED_MODELS` (Opus 5.5: 79 of 79 pictures right over 13 runs). Any other writer, including the refusal fallback, adds "Labelling has not been measured for … yet" and is held.
+- **Writers.** Labelling is measured only for the `"<writer>:<model>"` keys in `AUTO_MEASURED_MODELS` (Claude API Opus 5.5: 79 of 79 pictures right over 13 runs; Gemini 42/42); the same model through another route (e.g. `claude-sub`) is unmeasured until it has its own eval. Any other writer, including the refusal fallback, adds "Labelling has not been measured for … yet" and is held.
 - **The bar.** A third button (label in `AUTO_MODE_LABEL`), the Face menu, and after each write a strip of 28 px thumbnails with each picture's number and label (unknown in amber). The picture list a prompt was written for is kept in local storage; while the box holds `@image_` numbers and the attached pictures differ, the bar shows a persistent warning to write again.
 - **Log.** Auto lines add `auto_pictures` (number, role, label); still no image data.
-- **Eval.** `node scripts/auto-label-eval.mjs <folder> --runs N [--shuffle] [--writer claude|grok|gemini] [--model …]` runs the real writer on local pictures plus `truth.json` (format in the script header) and prints per-run scores and total spend. It makes paid calls: run it on bof-01, with pictures kept outside the repo.
+- **Eval.** `node scripts/auto-label-eval.mjs <folder> --runs N [--shuffle] [--writer claude|claude-sub|grok|gemini] [--model …]` runs the real writer on local pictures plus `truth.json` (format in the script header) and prints per-run scores and total spend. It makes paid calls: run it on bof-01, with pictures kept outside the repo.
 
 ## Not proven yet
 
