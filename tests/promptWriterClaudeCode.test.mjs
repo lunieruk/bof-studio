@@ -85,7 +85,8 @@ test('claude-sub: folder, args, scrubbed env with the token only as CLAUDE_CODE_
   assert.equal(args[0], '-p');
   assert.equal(args[args.indexOf('--output-format') + 1], 'json');
   assert.equal(args[args.indexOf('--model') + 1], 'claude-opus-5-5');
-  assert.equal(args[args.indexOf('--allowedTools') + 1], 'Read');
+  assert.ok(args.includes('--restricted'), 'Read is confined to the folder');
+  assert.ok(!args.includes('--allowedTools'), 'no broad Read allow rule');
   assert.equal(args[args.indexOf('--tools') + 1], 'Read');
   assert.equal(args[args.indexOf('--setting-sources') + 1], '');
   assert.ok(args.includes('--strict-mcp-config') && args.includes('--no-session-persistence'));
@@ -375,4 +376,11 @@ test('auto-label-eval accepts --writer claude-sub and refuses an unknown writer 
   const good = run('claude-sub');
   assert.equal(good.status, 1); // fails later, reading truth.json from the missing folder
   assert.doesNotMatch(good.stderr, /--writer must be/);
+});
+
+test('claude-sub: served model comes from modelUsage; 401 only from the API error text', async () => {
+  const { servedModel } = await import('../lib/bof/prompt-writer/adapters/claudeCode.js');
+  assert.equal(servedModel({}, 'claude-opus-5-5'), 'claude-opus-5-5');
+  assert.equal(servedModel({ modelUsage: { 'claude-opus-5-5': {}, 'claude-haiku-5-5': {} } }, 'claude-opus-5-5'), 'claude-opus-5-5');
+  assert.equal(servedModel({ modelUsage: { 'claude-sonnet-5-5': {} } }, 'claude-opus-5-5'), 'claude-sonnet-5-5');
 });
