@@ -54,6 +54,7 @@ function args(argv) {
   }
   if (!o.folder) throw new Error('Pass the pictures folder (with truth.json) as the first argument.');
   if (!Number.isInteger(o.runs) || o.runs < 1) throw new Error('--runs must be a whole number of 1 or more.');
+  if (!Number.isFinite(o.maxUsd) || o.maxUsd <= 0) throw new Error('--max-usd must be a number above 0 (the spend cap for this eval, in USD).');
   return o;
 }
 
