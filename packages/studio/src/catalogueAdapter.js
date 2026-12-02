@@ -127,7 +127,7 @@ export const CATALOGUE_KEY_RE = /^(vidlab|wavespeed|codex):/;
 export const CODEX_KEY = 'codex:gpt-image';
 export const POLL_INTERVAL_MS = 2000;
 export const DEFAULT_POLL_ATTEMPTS = 60; // about 2 minutes
-export const CODEX_POLL_ATTEMPTS = 240; // about 8 minutes: Codex is slow and runs one job at a time
+export const CODEX_POLL_ATTEMPTS = 390; // about 13 minutes: one queued Codex job (up to 6 min) plus this one (up to 6 min)
 export const RETRY_FAILED_MS = 30 * 1000;
 
 export const isCatalogueId = (id) => typeof id === 'string' && CATALOGUE_KEY_RE.test(id);

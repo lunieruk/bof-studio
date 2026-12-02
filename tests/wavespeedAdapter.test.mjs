@@ -96,8 +96,8 @@ test('submit prices the exact final inputs first, then posts to /api/v3/<model_i
   assert.deepEqual(JSON.parse(calls[1].init.body), JSON.parse(calls[0].init.body).inputs); // the same inputs that were priced
 });
 
-test('cost cap: a price under the cap passes; the discounted price is the one compared', async () => {
-  const { ws, calls } = client(withPrice({ code: 200, data: { price: 13.5, discounted_price: 2.9, currency: 'USD' } }));
+test('cost cap: a price under the cap passes; the higher of price and discounted price is compared', async () => {
+  const { ws, calls } = client(withPrice({ code: 200, data: { price: 2.9, discounted_price: 2.61, currency: 'USD' } }));
   const r = await ws.submit(model('google/nano-banana-2.1/edit'), EDIT_PAYLOAD, { maxCostUsd: 3 });
   assert.equal(r.price, 2.9);
   assert.equal(calls.length, 2);
@@ -105,7 +105,7 @@ test('cost cap: a price under the cap passes; the discounted price is the one co
 
 test('cost cap: a price over the cap is refused and nothing is submitted', async () => {
   const { ws, calls } = client(withPrice({ code: 200, data: { price: 13.5, discounted_price: 12.15, currency: 'USD' } }));
-  await assert.rejects(ws.submit(model('wavespeed-ai/scail'), { image_url: 'https://x/a.png', video_url: 'https://x/v.mp4' }, { maxCostUsd: 3 }), (e) => e.status === 400 && /\$12\.15 is over the \$3 cap/.test(e.message));
+  await assert.rejects(ws.submit(model('wavespeed-ai/scail'), { image_url: 'https://x/a.png', video_url: 'https://x/v.mp4' }, { maxCostUsd: 3 }), (e) => e.status === 400 && /\$13\.5 is over the \$3 cap/.test(e.message));
   assert.deepEqual(calls.map((c) => c.url), [PRICE_URL]);
 });
 

@@ -81,9 +81,9 @@ import {
 
 test('Codex jobs get about 8 minutes of polling instead of 2, and only Codex', () => {
   assert.equal(DEFAULT_POLL_ATTEMPTS * 2, 120);
-  assert.equal(CODEX_POLL_ATTEMPTS * 2, 480);
-  assert.equal(pollAttemptsFor('codex:gpt-image', 60), 240);
-  assert.equal(pollAttemptsFor('codex:gpt-image#edit', 60), 240);
+  assert.equal(CODEX_POLL_ATTEMPTS * 2, 780);
+  assert.equal(pollAttemptsFor('codex:gpt-image', 60), 390);
+  assert.equal(pollAttemptsFor('codex:gpt-image#edit', 60), 390);
   assert.equal(pollAttemptsFor('vidlab:seedream-5.5', 60), 60);
   assert.equal(pollAttemptsFor('nano-banana-pro', 60), 60);
   assert.equal(pollAttemptsFor('codex:gpt-image', 500), 500, 'never shortens a longer limit');
