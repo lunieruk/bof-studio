@@ -62,3 +62,85 @@ test('picker groups: favourites first, featured, then makers with counts; chips 
   assert.deepEqual(groupForPicker({ entries: rows, search: 'scail' }).groups.length, 1);
   assert.equal(g.starred.has('wavespeed:scail'), true);
 });
+
+test('prices are honest about their unit: video rows say /s, image rows are per image, WaveSpeed rows say the price is checked', async () => {
+  const { priceLabel, alsoOnText } = await import('../packages/studio/src/catalogueAdapter.js');
+  assert.equal(priceLabel(entry({ priceFrom: 0.36, priceUnit: 'per second' })), 'from $0.36/s');
+  assert.equal(priceLabel(entry({ priceFrom: 0.04, priceUnit: 'per image', kind: 'image' })), 'from $0.04');
+  assert.equal(priceLabel(entry({ priceFrom: 0, priceUnit: 'free on the ChatGPT plan' })), 'Free');
+  assert.equal(priceLabel(entry({ priceFrom: null })), '');
+  assert.equal(alsoOnText({ kind: 'video', alsoOn: [{ route: 'wavespeed', priceFrom: 0.36 }] }), 'WaveSpeed from $0.36/s');
+  assert.equal(alsoOnText({ kind: 'image', alsoOn: [{ route: 'vidlab', priceFrom: 0.1 }] }), 'VidLab from $0.1');
+});
+
+// ---------------- round 2 (2 Dec): Codex in the browser, degraded list, reload ----------------
+import {
+  pollAttemptsFor, effectiveBatchSize, isCodexModel, catalogueCacheUsable, classifyCatalogue, RETRY_FAILED_MS,
+  restoreCatalogueSelection, pendingCatalogueRestore, withPendingSelection, CODEX_POLL_ATTEMPTS, DEFAULT_POLL_ATTEMPTS,
+} from '../packages/studio/src/catalogueAdapter.js';
+
+test('Codex jobs get about 8 minutes of polling instead of 2, and only Codex', () => {
+  assert.equal(DEFAULT_POLL_ATTEMPTS * 2, 120);
+  assert.equal(CODEX_POLL_ATTEMPTS * 2, 480);
+  assert.equal(pollAttemptsFor('codex:gpt-image', 60), 240);
+  assert.equal(pollAttemptsFor('codex:gpt-image#edit', 60), 240);
+  assert.equal(pollAttemptsFor('vidlab:seedream-5.5', 60), 60);
+  assert.equal(pollAttemptsFor('nano-banana-pro', 60), 60);
+  assert.equal(pollAttemptsFor('codex:gpt-image', 500), 500, 'never shortens a longer limit');
+});
+
+test('batch size is forced to 1 for a Codex model and untouched for the rest', () => {
+  assert.equal(effectiveBatchSize('codex:gpt-image', 4), 1);
+  assert.equal(effectiveBatchSize('codex:gpt-image#edit', 3), 1);
+  assert.equal(effectiveBatchSize('vidlab:seedream-5.5', 4), 4);
+  assert.equal(isCodexModel('wavespeed:codex:gpt-image'), false);
+});
+
+test('the client keeps a good catalogue for the page, a failed or degraded one only ~30 s', () => {
+  assert.equal(catalogueCacheUsable(undefined, 0), false);
+  assert.equal(catalogueCacheUsable({ status: 'ready', at: 0 }, 99 * 60 * 1000), true);
+  assert.equal(catalogueCacheUsable({ status: 'failed', at: 1000 }, 1000 + RETRY_FAILED_MS - 1), true);
+  assert.equal(catalogueCacheUsable({ status: 'failed', at: 1000 }, 1000 + RETRY_FAILED_MS), false);
+  assert.equal(catalogueCacheUsable({ status: 'degraded', at: 1000 }, 1000 + RETRY_FAILED_MS + 1), false);
+});
+
+test('a degraded or empty answer sends the studio to its old picker; a normal one gets the new picker', () => {
+  assert.equal(classifyCatalogue({ entries: [{ key: 'x' }], degraded: true }).status, 'degraded');
+  assert.equal(classifyCatalogue({ entries: [{ key: 'x' }], degraded: false }).status, 'ready');
+  assert.equal(classifyCatalogue({ entries: [] }).status, 'failed');
+  assert.equal(classifyCatalogue(null).status, 'failed');
+});
+
+test('reload: a saved catalogue pick is restored from the loaded catalogue, i2v variant included', () => {
+  const e = entry({ key: 'wavespeed:bytedance/seedance-2.0/image-to-video', modes: ['i2v', 'ref'] });
+  const s = fakeStructs();
+  const id = 'wavespeed:bytedance/seedance-2.0/image-to-video';
+  const r = restoreCatalogueSelection(s, [entry({ key: 'vidlab:other' }), e], id);
+  assert.equal(r.variant.model.id, id);
+  assert.equal(r.variant.mode, 'i2v');
+  assert.equal(r.pickerEntry.family.id, `cat-${id}`);
+  // a variant id with a suffix finds that variant
+  const e2 = entry({ key: 'vidlab:x', modes: ['t2v', 'i2v'], route: 'vidlab', label: 'X · VidLab' });
+  const r2 = restoreCatalogueSelection(fakeStructs(), [e2], 'vidlab:x#i2v');
+  assert.equal(r2.variant.model.id, 'vidlab:x#i2v');
+  assert.equal(r2.variant.mode, 'i2v');
+  // a row that has gone from the catalogue, or an ordinary id: nothing to restore
+  assert.equal(restoreCatalogueSelection(fakeStructs(), [e], 'wavespeed:gone/model'), null);
+  assert.equal(restoreCatalogueSelection(fakeStructs(), [e], 'nano-banana-pro'), null);
+});
+
+test('reload: a pending pick is written back as it was saved, not overwritten by the default', () => {
+  const FIELDS = ['selectedModelId', 'selectedFamilyId', 'imageMode', 'selectedAr'];
+  const saved = { selectedModelId: 'vidlab:seedream-5.5', selectedFamilyId: 'cat-vidlab:seedream-5.5', imageMode: false, selectedAr: '9:16', prompt: 'x' };
+  const known = new Set(['nano-banana-pro']);
+  const pending = pendingCatalogueRestore(saved, FIELDS, (id) => known.has(id));
+  assert.equal(pending.id, 'vidlab:seedream-5.5');
+  assert.deepEqual(pending.snapshot, { selectedModelId: 'vidlab:seedream-5.5', selectedFamilyId: 'cat-vidlab:seedream-5.5', imageMode: false, selectedAr: '9:16' });
+  const defaults = { selectedModelId: 'nano-banana-pro', selectedFamilyId: 'fam', imageMode: false, selectedAr: '1:1' };
+  assert.deepEqual(withPendingSelection(pending, defaults), pending.snapshot, 'saved pick persisted while pending');
+  assert.deepEqual(withPendingSelection(null, defaults), defaults, 'once applied or replaced by hand, the real selection is saved');
+  // an ordinary saved model, or one the studio already knows, is not pending
+  assert.equal(pendingCatalogueRestore({ selectedModelId: 'nano-banana-pro' }, FIELDS, (id) => known.has(id)), null);
+  assert.equal(pendingCatalogueRestore({ selectedModelId: 'vidlab:x' }, FIELDS, () => true), null);
+  assert.equal(pendingCatalogueRestore(null, FIELDS, () => false), null);
+});

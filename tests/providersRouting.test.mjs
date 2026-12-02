@@ -33,6 +33,7 @@ function fakeNetwork({ vidlabSubmitFails = false } = {}) {
     if (u.includes('vidlab.ai/v1/generations/gen_1')) return json({ data: { status: 'succeeded', outputs: ['https://cdn.vidlab/x.png'] } });
     if (u.endsWith('api.kie.ai/api/v1/jobs/createTask')) return json({ data: { taskId: 'kie_1' } });
     if (u.endsWith('api.wavespeed.ai/api/v3/models')) return json({ data: [{ model_id: 'wavespeed-ai/scail', type: 'motion-control', base_price: 0.04, api_schema: { api_schemas: [{ request_schema: { properties: { image: { type: 'string', 'x-accept': 'image/*' }, video: { type: 'string', 'x-accept': 'video/*' }, resolution: { type: 'string', enum: ['480p', '720p'] } }, required: ['image', 'video'] } }] } }] });
+    if (u.endsWith('api.wavespeed.ai/api/v3/model/price')) return json({ code: 200, data: { price: 0.2, discounted_price: 0.18, currency: 'USD' } });
     if (u.endsWith('api.wavespeed.ai/api/v3/wavespeed-ai/scail')) return json({ code: 200, data: { id: 'ws_1', urls: { get: 'https://api.wavespeed.ai/api/v3/predictions/ws_1/result' } } });
     if (u.includes('predictions/ws_1/result')) return json({ data: { status: 'completed', outputs: ['https://cdn.ws/out.mp4'] } });
     if (u.startsWith('https://cdn.')) return json({});

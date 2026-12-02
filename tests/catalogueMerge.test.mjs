@@ -166,3 +166,72 @@ test('VidLab media paths become absolute links and prices become "from"', async 
   assert.equal(priceText(0), 'free');
   assert.equal(priceText(null), '');
 });
+
+test('WaveSpeed video rows are priced per second, image rows per image (never "per run")', async () => {
+  const { entries } = await make().getCatalogue();
+  const ws = entries.filter((e) => e.route === 'wavespeed');
+  assert.ok(ws.length > 3);
+  for (const e of ws) assert.equal(e.priceUnit, e.kind === 'video' ? 'per second' : 'per image', e.key);
+  assert.equal(priceText(0.36, 'per second'), 'from $0.36/s');
+  assert.equal(priceText(0.04, 'per image'), 'from $0.04');
+});
+
+// ---------------- round 2 (2 Dec): fallbacks when VidLab's list is bad or down ----------------
+
+test('status: a non-operational model is kept and marked; only "removed" is dropped; a legacy row is never dropped', () => {
+  const item = (id, status) => ({ id, name: id, maker: 'Acme', kind: 'image', unit: 'per_image', prices: { '*': 0.1 }, params: { prompt: {} }, status });
+  const rows = normaliseVidlab(
+    [item('ok', 'operational'), item('slow', 'degraded'), item('maint', 'maintenance'), item('gone', 'removed'), item('old', 'removed'), item('nostatus', undefined)],
+    { legacyByVidlab: { old: ['old-endpoint'] } },
+  );
+  assert.deepEqual(rows.map((r) => r.key), ['vidlab:ok', 'vidlab:slow', 'vidlab:maint', 'vidlab:old', 'vidlab:nostatus']);
+  assert.equal(rows.find((r) => r.key === 'vidlab:slow').status, 'degraded');
+  assert.equal(rows.find((r) => r.key === 'vidlab:maint').status, 'maintenance');
+  assert.equal(rows.find((r) => r.key === 'vidlab:old').legacyEndpoints[0], 'old-endpoint');
+  assert.equal(rows.find((r) => r.key === 'vidlab:ok').status, 'operational');
+});
+
+test('degraded: when the VidLab list has never loaded the answer says so; a later success clears it', async () => {
+  let t = 0;
+  let down = true;
+  const cat = make({
+    now: () => t,
+    fetchJson: async (u) => { if (down) throw new Error('boom'); return u.includes('kind=image') ? fx('vidlab-image.json') : fx('vidlab-video.json'); },
+  });
+  const first = await cat.getCatalogue();
+  assert.equal(first.degraded, true);
+  assert.ok(first.errors.some((e) => /VidLab list unavailable/.test(e)));
+  assert.ok(!first.entries.some((e) => e.route === 'vidlab'), 'no VidLab rows to show');
+  down = false;
+  t += 31 * 1000;
+  const second = await cat.getCatalogue();
+  assert.equal(second.degraded, false);
+  assert.ok(second.entries.some((e) => e.route === 'vidlab'));
+});
+
+test('a failed list is retried after about 30 seconds, not ten minutes; a good one still waits ten minutes', async () => {
+  let t = 0;
+  let calls = 0;
+  let down = true;
+  const cat = make({ now: () => t, fetchJson: async (u) => { calls++; if (down) throw new Error('boom'); return u.includes('kind=image') ? fx('vidlab-image.json') : fx('vidlab-video.json'); } });
+  await cat.getCatalogue();
+  const afterFirst = calls;
+  t += 20 * 1000; await cat.getCatalogue();
+  assert.equal(calls, afterFirst, 'still inside the 30 s window: served from cache');
+  t += 15 * 1000; await cat.getCatalogue();
+  assert.ok(calls > afterFirst, 'after 30 s it tries again');
+  down = false;
+  t += 31 * 1000; await cat.getCatalogue();
+  const afterGood = calls;
+  t += 5 * 60 * 1000; await cat.getCatalogue();
+  assert.equal(calls, afterGood, 'a good answer is kept ten minutes');
+});
+
+test('a dead VidLab with a last good copy is NOT degraded (it still has models)', async () => {
+  let t = 0;
+  let down = false;
+  const cat = make({ now: () => t, fetchJson: async (u) => { if (down) throw new Error('boom'); return u.includes('kind=image') ? fx('vidlab-image.json') : fx('vidlab-video.json'); } });
+  await cat.getCatalogue();
+  down = true; t += 11 * 60 * 1000;
+  assert.equal((await cat.getCatalogue()).degraded, false);
+});

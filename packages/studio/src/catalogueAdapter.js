@@ -107,3 +107,95 @@ export function groupForPicker({ entries, favourites = [], stars = [], search = 
   const groups = [...makers.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([maker, rows]) => ({ maker, rows: rows.sort((a, b) => a.label.localeCompare(b.label)) }));
   return { favourites: fav, featured, groups, starred: new Set(stars) };
 }
+
+/** "Free", "from $0.04" (per image) or "from $0.36/s" (per second rows), or "" when unknown. */
+export function priceLabel(e) {
+  if (e.priceFrom === 0) return 'Free';
+  if (e.priceFrom === null || e.priceFrom === undefined) return '';
+  const n = e.priceFrom < 0.1 ? e.priceFrom.toFixed(3).replace(/0$/, '') : e.priceFrom.toFixed(2);
+  return `from $${n}${e.priceUnit === 'per second' ? '/s' : ''}`;
+}
+
+/** The "also on" line for a row, e.g. "WaveSpeed from $0.04". Video prices carry "/s". */
+export function alsoOnText(e) {
+  return [...new Set((e.alsoOn || []).map((a) => `${a.route === 'wavespeed' ? 'WaveSpeed' : 'VidLab'}${a.priceFrom ? ` from $${a.priceFrom}${e.kind === 'video' ? '/s' : ''}` : ''}`))].join(', ');
+}
+
+// ---------------- Codex in the browser, retry timing, and restoring a saved pick ----------------
+
+export const CATALOGUE_KEY_RE = /^(vidlab|wavespeed|codex):/;
+export const CODEX_KEY = 'codex:gpt-image';
+export const POLL_INTERVAL_MS = 2000;
+export const DEFAULT_POLL_ATTEMPTS = 60; // about 2 minutes
+export const CODEX_POLL_ATTEMPTS = 240; // about 8 minutes: Codex is slow and runs one job at a time
+export const RETRY_FAILED_MS = 30 * 1000;
+
+export const isCatalogueId = (id) => typeof id === 'string' && CATALOGUE_KEY_RE.test(id);
+/** The catalogue key behind a studio model id ("vidlab:x#i2v" -> "vidlab:x"). */
+export const catalogueKeyOf = (id) => String(id).split('#')[0];
+export const isCodexModel = (id) => typeof id === 'string' && catalogueKeyOf(id) === CODEX_KEY;
+
+/** How many 2-second polls the browser makes before giving up on a job for this endpoint. */
+export function pollAttemptsFor(endpoint, base = DEFAULT_POLL_ATTEMPTS) {
+  return isCodexModel(endpoint) ? Math.max(base, CODEX_POLL_ATTEMPTS) : base;
+}
+
+/** Codex does one picture at a time: whatever the stepper says, it is 1 for a Codex model. */
+export function effectiveBatchSize(modelId, batchSize) {
+  return isCodexModel(modelId) ? 1 : batchSize;
+}
+
+/** A ready answer is kept for the page's life; a failed or degraded one only about 30 seconds. */
+export function catalogueCacheUsable(entry, now = Date.now()) {
+  if (!entry) return false;
+  return entry.status === 'ready' || now - (entry.at || 0) < RETRY_FAILED_MS;
+}
+
+/** What the studio does with a catalogue answer: 'ready' (new picker) or 'legacy' (old static picker, maybe with a note). */
+export function classifyCatalogue(data) {
+  if (!data || !Array.isArray(data.entries) || data.entries.length === 0) return { status: 'failed' };
+  if (data.degraded) return { status: 'degraded', data };
+  return { status: 'ready', data };
+}
+
+export const LEGACY_NOTE = 'Showing the built-in model list: the live model list could not be loaded just now. It will retry in a moment.';
+
+/**
+ * A saved model id that is a catalogue key is only a model again once its row has been registered.
+ * Finds the row in the loaded catalogue, registers it, and returns { pickerEntry, variant } for the
+ * saved id (or its default variant), or null if the row is gone (the studio then keeps its default).
+ */
+export function restoreCatalogueSelection(structs, entries, savedId) {
+  if (!isCatalogueId(savedId)) return null;
+  const key = catalogueKeyOf(savedId);
+  const entry = (entries || []).find((e) => e.key === key);
+  if (!entry) return null;
+  // A row the studio already knew under its old ids keeps its old controls, as a manual pick would.
+  for (const id of entry.legacyEndpoints || []) {
+    const known = structs.entryByVariantId.get(id);
+    if (known) return { pickerEntry: known, variant: known.defaultVariant };
+  }
+  const pickerEntry = registerCatalogueEntry(structs, entry);
+  const variant = pickerEntry && [...Object.values(pickerEntry.variantsByMode)].find((v) => v.model.id === savedId) || pickerEntry?.defaultVariant;
+  return pickerEntry && variant ? { pickerEntry, variant } : null;
+}
+
+/**
+ * Reload safety. A saved model id that is a catalogue key cannot be restored until the catalogue
+ * has loaded and its row is registered, so the studio notes it as pending, keeps the saved
+ * selection in what it writes back (rather than overwriting it with the default), and applies it
+ * once the catalogue is ready. `saved` is the parsed localStorage state; `fields` names the keys
+ * that belong to the selection (model id first); `isKnown(id)` says whether the studio already has it.
+ */
+export function pendingCatalogueRestore(saved, fields, isKnown) {
+  const id = saved?.[fields[0]];
+  if (!isCatalogueId(id) || isKnown(id)) return null;
+  const snapshot = {};
+  for (const f of fields) if (saved[f] !== undefined) snapshot[f] = saved[f];
+  return { id, snapshot };
+}
+
+/** What to persist: the studio's current selection, unless a catalogue restore is still pending. */
+export function withPendingSelection(pending, current) {
+  return pending ? { ...current, ...pending.snapshot } : current;
+}

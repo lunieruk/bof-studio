@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useMemo, useCallback } from "react";
-import { groupForPicker } from "../../catalogueAdapter.js";
+import { groupForPicker, priceLabel, alsoOnText, catalogueCacheUsable, classifyCatalogue, LEGACY_NOTE, RETRY_FAILED_MS } from "../../catalogueAdapter.js";
 
 // BOF Studio model picker, Magnific style: search, Your favourites (starred), Featured, then All
 // models grouped by maker, with a detail pane for the hovered or selected model. The list comes
@@ -11,33 +11,40 @@ import { groupForPicker } from "../../catalogueAdapter.js";
 const ROUTES = [["all", "All routes"], ["vidlab", "VidLab"], ["wavespeed", "WaveSpeed"], ["codex", "Codex"]];
 const MODES = [["all", "Any"], ["text", "Text-to"], ["image", "Image-to"], ["reference", "Reference"], ["motion", "Motion"]];
 
-export function priceLabel(e) {
-  if (e.priceFrom === 0) return "Free";
-  if (e.priceFrom === null || e.priceFrom === undefined) return "";
-  const n = e.priceFrom < 0.1 ? e.priceFrom.toFixed(3).replace(/0$/, "") : e.priceFrom.toFixed(2);
-  return `from $${n}`;
-}
+// priceLabel and alsoOnText live in catalogueAdapter.js (pure, unit-tested).
+export { priceLabel };
 
-// One fetch per kind per page load; a failure is remembered so the studio falls back to its list.
+// One fetch per kind per page load. A good answer is kept; a failed or degraded one (VidLab's list
+// never loaded) is kept only about 30 seconds, so the next time the picker opens it tries again.
+// While it is failed or degraded the studios show their old built-in picker, with a small note.
 const cache = {};
 export function useModelCatalogue(kind) {
-  const [state, setState] = useState(() => cache[kind] || { status: "loading" });
+  const [state, setState] = useState(() => (catalogueCacheUsable(cache[kind]) ? cache[kind] : { status: "loading" }));
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (cache[kind]) return;
     let live = true;
-    fetch(`/api/bof/catalogue?kind=${kind}`, { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((data) => {
-        const next = Array.isArray(data.entries) && data.entries.length > 0 ? { status: "ready", data } : { status: "failed" };
-        cache[kind] = next;
-        if (live) setState(next);
-      })
-      .catch(() => {
-        cache[kind] = { status: "failed" };
-        if (live) setState({ status: "failed" });
-      });
-    return () => { live = false; };
-  }, [kind]);
+    let timer = null;
+    // While failed or degraded, look again about every 30 seconds (a handful of times).
+    const arm = (entry) => {
+      if (!live || entry.status === "ready" || attempt >= 5) return;
+      timer = setTimeout(() => { if (live) setAttempt((n) => n + 1); }, Math.max(1000, RETRY_FAILED_MS - (Date.now() - entry.at) + 50));
+    };
+    if (catalogueCacheUsable(cache[kind])) {
+      setState(cache[kind]);
+      arm(cache[kind]);
+    } else {
+      const done = (next) => {
+        cache[kind] = { ...next, at: Date.now() };
+        if (live) setState(cache[kind]);
+        arm(cache[kind]);
+      };
+      fetch(`/api/bof/catalogue?kind=${kind}`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+        .then((data) => done(classifyCatalogue(data)))
+        .catch(() => done({ status: "failed" }));
+    }
+    return () => { live = false; clearTimeout(timer); };
+  }, [kind, attempt]);
   const setStars = useCallback((stars) => {
     setState((s) => {
       if (s.status !== "ready") return s;
@@ -47,6 +54,12 @@ export function useModelCatalogue(kind) {
     });
   }, [kind]);
   return { ...state, setStars };
+}
+
+/** The small note shown above the old built-in picker when the live list could not be loaded. */
+export function LegacyPickerNote({ status }) {
+  if (status !== "degraded" && status !== "failed") return null;
+  return <div className="text-[10px] text-amber-300/80 px-3 py-1.5">{LEGACY_NOTE}</div>;
 }
 
 function Star({ on, onClick }) {
@@ -75,6 +88,7 @@ function Row({ e, selected, starred, onPick, onHover, onStar }) {
       className={`flex items-center gap-2 px-2.5 py-2 rounded-lg cursor-pointer border border-transparent hover:bg-white/5 ${selected ? "bg-white/5 border-white/5" : ""}`}
     >
       <span className="flex-1 min-w-0 text-xs font-bold text-white truncate">{e.label}</span>
+      {e.status && e.status !== "operational" && <span className="text-[9px] uppercase text-amber-300/80 shrink-0" title={`VidLab reports this model as ${e.status}`}>{e.status}</span>}
       <span className="text-[10px] text-white/40 shrink-0">{priceLabel(e)}</span>
       <Star on={starred} onClick={() => onStar(e)} />
       {selected && <span className="text-cyan-400 text-xs shrink-0">✓</span>}
@@ -97,10 +111,11 @@ function Detail({ e }) {
       <div className="text-sm font-black text-white">{e.label}</div>
       <div className="text-[11px] text-white/60 leading-snug">{e.description}</div>
       <div className="text-[11px] text-white/80">
-        <span className="text-white/40">Price </span>{priceLabel(e) || "unknown"}{e.priceUnit && e.priceFrom ? ` ${e.priceUnit}` : ""}
+        <span className="text-white/40">Price </span>{priceLabel(e) || "unknown"}{e.priceUnit === "per image" && e.priceFrom ? " per image" : ""}
+        {e.route === "wavespeed" && <div className="text-[10px] text-white/40">Price checked before each run</div>}
       </div>
       {e.alsoOn?.length > 0 && (
-        <div className="text-[10px] text-white/40">Also on {[...new Set(e.alsoOn.map((a) => `${a.route === "wavespeed" ? "WaveSpeed" : "VidLab"}${a.priceFrom ? ` from $${a.priceFrom}` : ""}`))].join(", ")}</div>
+        <div className="text-[10px] text-white/40">Also on {alsoOnText(e)}</div>
       )}
       {e.example?.kind === "video" ? (
         <video src={e.example.url} poster={e.example.poster || undefined} muted loop autoPlay playsInline className="rounded-lg w-full" />

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildInput, createWavespeed, schemaToParams, GENERATION_TYPES } from '../lib/bof/wavespeed.js';
+import { buildInput, createWavespeed, schemaToParams, normaliseCap, GENERATION_TYPES } from '../lib/bof/wavespeed.js';
 
 const list = JSON.parse(readFileSync(new URL('./fixtures/catalogue/wavespeed-list.json', import.meta.url), 'utf8')).data;
 const model = (id) => list.find((m) => m.model_id === id);
@@ -76,25 +76,87 @@ test('lists models with the key, keeps only generation types, caches ten minutes
   t = 11 * 60 * 1000; await ws.listModels(); assert.equal(calls.length, 2);
 });
 
-test('submit posts to /api/v3/<model_id> with the built input and returns the poll url', async () => {
-  const { ws, calls } = client(async () => ({ body: { code: 200, data: { id: 'pred_1', status: 'created', urls: { get: 'https://api.wavespeed.ai/api/v3/predictions/pred_1/result' } } } }));
-  const r = await ws.submit(model('google/nano-banana-2.1/edit'), { prompt: 'hi', images_list: ['https://x/a.png'] }, { maxCostUsd: 3 });
-  assert.deepEqual(r, { id: 'pred_1', pollUrl: 'https://api.wavespeed.ai/api/v3/predictions/pred_1/result' });
-  assert.equal(calls[0].url, 'https://api.wavespeed.ai/api/v3/google/nano-banana-2.1/edit');
+const PRICE_URL = 'https://api.wavespeed.ai/api/v3/model/price';
+const OK_SUBMIT = { code: 200, data: { id: 'pred_1', status: 'created', urls: { get: 'https://api.wavespeed.ai/api/v3/predictions/pred_1/result' } } };
+const priced = (price, extra = {}) => ({ code: 200, data: { price, discounted_price: price, currency: 'USD', ...extra } });
+/** A handler that answers the price endpoint with `priceBody` and the submit with OK_SUBMIT. */
+const withPrice = (priceBody, priceStatus = 200) => async (url) => (url === PRICE_URL ? { status: priceStatus, body: priceBody } : { body: OK_SUBMIT });
+const EDIT_PAYLOAD = { prompt: 'hi', images_list: ['https://x/a.png'] };
+
+test('submit prices the exact final inputs first, then posts to /api/v3/<model_id> and returns the poll url', async () => {
+  const { ws, calls } = client(withPrice(priced(0.04)));
+  const r = await ws.submit(model('google/nano-banana-2.1/edit'), EDIT_PAYLOAD, { maxCostUsd: 3 });
+  assert.deepEqual(r, { id: 'pred_1', pollUrl: 'https://api.wavespeed.ai/api/v3/predictions/pred_1/result', price: 0.04 });
+  assert.equal(calls[0].url, PRICE_URL);
   assert.equal(calls[0].init.method, 'POST');
   assert.equal(calls[0].init.headers.Authorization, 'Bearer test-key-not-real');
-  assert.deepEqual(JSON.parse(calls[0].init.body), { prompt: 'hi', images: ['https://x/a.png'] });
+  assert.deepEqual(JSON.parse(calls[0].init.body), { model_id: 'google/nano-banana-2.1/edit', inputs: { prompt: 'hi', images: ['https://x/a.png'] } });
+  assert.equal(calls[1].url, 'https://api.wavespeed.ai/api/v3/google/nano-banana-2.1/edit');
+  assert.equal(calls[1].init.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[1].init.body), JSON.parse(calls[0].init.body).inputs); // the same inputs that were priced
 });
 
-test('the cost cap refuses a model whose base_price is over it, before any call', async () => {
-  const { ws, calls } = client(async () => ({ body: {} }));
-  const pricey = { ...model('wavespeed-ai/scail'), base_price: 5 };
-  await assert.rejects(ws.submit(pricey, { image_url: 'https://x/a.png', video_url: 'https://x/v.mp4' }, { maxCostUsd: 3 }), (e) => e.status === 400 && /over the \$3 cap/.test(e.message));
-  assert.equal(calls.length, 0);
+test('cost cap: a price under the cap passes; the discounted price is the one compared', async () => {
+  const { ws, calls } = client(withPrice({ code: 200, data: { price: 13.5, discounted_price: 2.9, currency: 'USD' } }));
+  const r = await ws.submit(model('google/nano-banana-2.1/edit'), EDIT_PAYLOAD, { maxCostUsd: 3 });
+  assert.equal(r.price, 2.9);
+  assert.equal(calls.length, 2);
+});
+
+test('cost cap: a price over the cap is refused and nothing is submitted', async () => {
+  const { ws, calls } = client(withPrice({ code: 200, data: { price: 13.5, discounted_price: 12.15, currency: 'USD' } }));
+  await assert.rejects(ws.submit(model('wavespeed-ai/scail'), { image_url: 'https://x/a.png', video_url: 'https://x/v.mp4' }, { maxCostUsd: 3 }), (e) => e.status === 400 && /\$12\.15 is over the \$3 cap/.test(e.message));
+  assert.deepEqual(calls.map((c) => c.url), [PRICE_URL]);
+});
+
+test('cost cap: with no discounted_price the plain price is compared', async () => {
+  const { ws } = client(withPrice({ code: 200, data: { price: 5, currency: 'USD' } }));
+  await assert.rejects(ws.submit(model('google/nano-banana-2.1/edit'), EDIT_PAYLOAD, { maxCostUsd: 3 }), (e) => /over the \$3 cap/.test(e.message));
+});
+
+test('cost cap: a failed price call is refused, never skipped', async () => {
+  const boom = client(async (url) => { if (url === PRICE_URL) throw new Error('network down'); return { body: OK_SUBMIT }; });
+  await assert.rejects(boom.ws.submit(model('google/nano-banana-2.1/edit'), EDIT_PAYLOAD, { maxCostUsd: 3 }), (e) => e.status === 502 && /nothing was run/.test(e.message));
+  assert.ok(boom.calls.every((c) => c.url === PRICE_URL), 'no submit after a failed price call');
+  const http = client(withPrice({ code: 500, message: 'oops' }, 500));
+  await assert.rejects(http.ws.submit(model('google/nano-banana-2.1/edit'), EDIT_PAYLOAD, { maxCostUsd: 3 }), (e) => e.status === 502 && /could not price/.test(e.message));
+  assert.equal(http.calls.length, 1);
+});
+
+test('cost cap: code 4006 (media length unreadable), a body code that is not 200, and a missing or non-numeric price are all refused', async () => {
+  for (const body of [
+    { code: 4006, message: 'Could not read the duration of the provided media...' },
+    { code: 400, message: 'x' },
+    { code: 200, data: {} },
+    { code: 200, data: { price: 'free', discounted_price: null } },
+    { code: 200, data: { price: null } },
+    { code: 200 },
+  ]) {
+    const { ws, calls } = client(withPrice(body));
+    await assert.rejects(ws.submit(model('wavespeed-ai/scail-2'), { image_url: 'https://x/a.png', videos_list: ['https://x/v.mp4'] }, { maxCostUsd: 3 }), (e) => e.status === 502 && /nothing was run/.test(e.message), JSON.stringify(body));
+    assert.equal(calls.length, 1, 'only the price call was made');
+  }
+});
+
+test('cost cap: a missing, zero or non-numeric cap means the default of 3, never no cap', async () => {
+  assert.equal(normaliseCap(undefined), 3);
+  assert.equal(normaliseCap(0), 3);
+  assert.equal(normaliseCap('0'), 3);
+  assert.equal(normaliseCap('abc'), 3);
+  assert.equal(normaliseCap(NaN), 3);
+  assert.equal(normaliseCap(-1), 3);
+  assert.equal(normaliseCap('7.5'), 7.5);
+  for (const cap of [undefined, 0, NaN, 'abc']) {
+    const { ws, calls } = client(withPrice(priced(4)));
+    await assert.rejects(ws.submit(model('google/nano-banana-2.1/edit'), EDIT_PAYLOAD, { maxCostUsd: cap }), (e) => /over the \$3 cap/.test(e.message));
+    assert.equal(calls.length, 1);
+  }
+  const { ws } = client(withPrice(priced(4)));
+  await assert.rejects(ws.submit(model('google/nano-banana-2.1/edit'), EDIT_PAYLOAD), (e) => /over the \$3 cap/.test(e.message)); // no options at all
 });
 
 test('a refusal from WaveSpeed becomes a provider error without the key in it', async () => {
-  const { ws } = client(async () => ({ status: 400, body: { code: 400, message: 'bad prompt' } }));
+  const { ws } = client(async (url) => (url === PRICE_URL ? { body: priced(0.04) } : { status: 400, body: { code: 400, message: 'bad prompt' } }));
   await assert.rejects(ws.submit(model('google/nano-banana-2.1/edit'), { prompt: 'x', images_list: ['https://x/a.png'] }), (e) => e.status === 400 && /bad prompt/.test(e.message) && !/test-key-not-real/.test(e.message));
 });
 
@@ -133,4 +195,16 @@ test('a dead list call serves the last good copy', async () => {
   const a = await ws.listModels();
   ok = false; t = 20 * 60 * 1000;
   assert.equal((await ws.listModels()).length, a.length);
+});
+
+test('the model list call has a 15 s timeout; the price call has its own timeout', async () => {
+  const seen = [];
+  const ws = createWavespeed({
+    env: { WAVESPEED_API_KEY: 'k' }, now: () => 0,
+    fetch: async (url, init) => { seen.push({ url, init }); return { ok: true, status: 200, json: async () => (url.endsWith('/models') ? { code: 200, data: list } : priced(0.04)) }; },
+  });
+  await ws.listModels();
+  assert.ok(seen[0].init.signal instanceof AbortSignal, 'list call carries an abort signal');
+  await ws.checkPrice(model('google/nano-banana-2.1/edit'), { prompt: 'x' }, 3);
+  assert.ok(seen[1].init.signal instanceof AbortSignal, 'price call carries an abort signal');
 });
