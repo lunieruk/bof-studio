@@ -4,14 +4,15 @@ A "Write prompt" strip under the prompt box in the Image and Video studios. Clau
 
 - **Write**: Haris says what he wants (and may attach pictures); the writer returns one paste-ready prompt for the generator he is using.
 - **Stylist** (images only): Haris types a product in his own words; the writer fills outfit slots from the styling rulebook and the app assembles the full prompt. The app, not the model, writes the reference lines (`Use @image_N for her face...`), the jewellery and hair line, the bedroom setting (with "plain white phone case") and the ending.
+- **Auto** (images only, separate mode): Haris attaches the face plus up to 7 more pictures (8 in all) and says what he wants. The writer says what each picture is; the app writes every `@image_N` line from that list. See "Auto mode" below.
 
 Code: `lib/bof/prompt-writer/` (no `next/*` imports), route `app/api/bof/prompt/route.js`, UI `packages/studio/src/components/prompt/PromptWriterBar.jsx`, browser helper `packages/studio/src/promptWriter.js`. Tests: `node --test tests/promptWriter*.test.mjs` (no install needed).
 
 ## API
 
 `GET /api/bof/prompt` lists writers (`available`, `reason`) and the caps. `POST /api/bof/prompt` body:
-`{ mode: "write"|"stylist", target: "image"|"video", writer, model, brief, image_urls[], model_name }`.
-Success: `{ ok, prompt, notes, warnings[], usage, cost_usd, cost_note, ms, model, rulebook_version, fixed_blocks_version }`.
+`{ mode: "write"|"stylist"|"auto", target: "image"|"video", writer, model, brief, image_urls[], model_name, face_picture? }`.
+Success: `{ ok, prompt, notes, warnings[], usage, cost_usd, cost_note, ms, model, rulebook_version, fixed_blocks_version }`. Auto adds `pictures[]` (`{ n, role, label, slot?, noun?, of? }` for every picture), `auto_version` and `needs_check`.
 Errors: `{ detail, error, code }` with codes `bad_request` 400, `image_unreadable` 400, `cost_cap` 402, `cross_site` 403, `refusal` 422, `daily_cap` 429, `busy` 429 (Gemini queue full), `provider_error` / `bad_format` / `truncated` 502, `writer_unavailable` 503, `timeout` 504. `bad_format` also returns `raw`.
 
 ## Environment variables (names only)
@@ -76,7 +77,21 @@ In Stylist mode a "Face" menu lists the personas on the server. Picking one atta
 
 **Adding a persona later.** Copy the image into the directory on the server, add one entry to `personas.json`, and reload the Studio page. No rebuild or restart is needed (the files are read on each request).
 
-**API.** `GET /api/bof/personas` returns `{ "personas": [{ "id", "name" }] }`. `GET /api/bof/personas/<id>/face` returns the image bytes with the sniffed `Content-Type`, `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff` (404 unknown id, 422 not a usable image). Both refuse cross-site requests. `POST /api/bof/prompt` accepts an optional `face_picture` (Stylist only): an integer from 1 to the number of pictures the writer is shown (at most 2), otherwise 400.
+**API.** `GET /api/bof/personas` returns `{ "personas": [{ "id", "name" }] }`. `GET /api/bof/personas/<id>/face` returns the image bytes with the sniffed `Content-Type`, `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff` (404 unknown id, 422 not a usable image). Both refuse cross-site requests. `POST /api/bof/prompt` accepts an optional `face_picture` (Stylist and Auto): an integer from 1 to the number of pictures the writer is shown (Stylist at most 2, Auto all attached), otherwise 400. The Face menu shows in Stylist and Auto.
+
+## Auto mode
+
+Why: with a face and several product photos, a wrong picture number names the wrong product and wastes a generation. Auto is a separate mode; Write and Stylist are unchanged (`tests/promptWriterStylistFrozen.test.mjs` pins their task text, assembled prompt, validation messages and two-picture load to hashes taken before Auto existed).
+
+- **Pictures.** All attached pictures are shown, numbered as attached (the generator gets the same list). At most `MAX_AUTO_PICTURES` (8); 9 or more is refused, never sliced. The same link twice is refused, because the generator drops repeated links and every later number would shift.
+- **What the writer returns.** A `<pictures>` list, one line per picture: `face`, `product | slot | noun | details | logo=…`, `pose | …`, `scene | …`, `same_as M` or `unknown | why`; then the outfit tags as in the Stylist plus `<setting>` (`default` or one sentence) and `<conflicts>`. It never writes `@image` or "picture N" anywhere else (that is a `bad_format`).
+- **The brief tells it** that product photos often show a different model wearing the product, that she is not Chelsea and not the product, to name the garment being sold and to treat the other clothes in that photo as styling.
+- **Fail closed.** A missing, repeated, unreadable or `unknown` line gets no reference line and a warning naming the picture. With `face_picture` the app fixes the face; any other face claim is unknown. Two products in the same slot, the same noun twice, a product not in the outfit, a note of Haris's that does not match, or the writer reporting a `<conflicts>` line all warn. Any warning sets `needs_check`, and the bar holds the prompt behind "Apply written prompt" instead of putting it in the box.
+- **Haris's notes.** "picture 6 is the bag" (also pic/photo/image/@image_6, digits or one to eight) is passed to the writer as a claim to check against the photo, never used to rewrite a number.
+- **Writers.** Labelling is measured only for `AUTO_MEASURED_MODELS` (Opus 5.5: 79 of 79 pictures right over 13 runs). Any other writer, including the refusal fallback, adds "Labelling has not been measured for … yet" and is held.
+- **The bar.** A third button (label in `AUTO_MODE_LABEL`), the Face menu, and after each write a strip of 28 px thumbnails with each picture's number and label (unknown in amber). The picture list a prompt was written for is kept in local storage; while the box holds `@image_` numbers and the attached pictures differ, the bar shows a persistent warning to write again.
+- **Log.** Auto lines add `auto_pictures` (number, role, label); still no image data.
+- **Eval.** `node scripts/auto-label-eval.mjs <folder> --runs N [--shuffle] [--writer claude|grok|gemini] [--model …]` runs the real writer on local pictures plus `truth.json` (format in the script header) and prints per-run scores and total spend. It makes paid calls: run it on bof-01, with pictures kept outside the repo.
 
 ## Not proven yet
 

@@ -83,3 +83,10 @@ prompt into the box. It is built only from the primitives above and keeps its
 own state; the owning Studio passes `prompt`, `setPrompt`, the attached picture
 links, the model name, and an `onBusyChange` callback so Generate stays disabled
 while a prompt is being written. Its text is English constants on purpose.
+
+The strip has three modes: Write, Stylist and Auto (images only; the Auto
+button's label is the `AUTO_MODE_LABEL` constant in `promptWriter.js`). In Auto
+the server returns a label for every attached picture; the strip shows them as
+a thumbnail row, holds any result with `needs_check` behind "Apply written
+prompt", and remembers the picture list the prompt was written for so it can
+warn when the pictures change. See `docs/bof-prompt-writer.md`.
