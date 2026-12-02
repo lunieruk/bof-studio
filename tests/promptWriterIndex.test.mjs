@@ -286,3 +286,112 @@ test('without face_picture the writer decides the roles as before', async () => 
   assert.ok(r.prompt.startsWith('Use @image_1 for her face'));
   await rm(dir, { recursive: true });
 });
+
+// ---------- Auto mode ----------
+const AUTO_ANSWER = `<pictures>
+1: face
+2: product | top | white ribbed crop top | fitted, square neck | logo=none
+3: product | bottoms | blue straight-leg jeans | mid-blue wash | logo=badge
+</pictures>
+<recipe>r</recipe><colour_word>blue</colour_word><pieces>p</pieces><self_check>s</self_check><eye_checks>e</eye_checks>
+<wearing>She wears the white ribbed crop top tucked into the blue straight-leg jeans.</wearing>
+<feet>On her feet white trainers with white socks.</feet><extras>No bag, no hat, no scarf, no belt.</extras>
+<metal>gold</metal><pose>weight on one hip</pose><setting>default</setting><conflicts>none</conflicts>`;
+const vl = (n) => Array.from({ length: n }, (_, i) => `https://vidlab.ai/p${i + 1}.png`);
+const autoReq = (o = {}) => ({ mode: 'auto', target: 'image', writer: 'claude', model: 'claude-opus-5-5', brief: 'style these', image_urls: vl(3), face_picture: 1, ...o });
+const autoClaude = (calls, text = AUTO_ANSWER, model) => async (r) => { calls.push(r); return { text, usage: { input_tokens: 25000, output_tokens: 3000 }, stop: 'ok', model: model || r.model }; };
+
+test('auto: every picture shown and labelled by number, app writes the refs, log has roles and no image data', async () => {
+  const { dir, calls, deps } = await setup();
+  const loaded = [];
+  const r = await writePrompt(autoReq(), { ...deps, loadImages: async (u, d) => { loaded.push([u.length, d.max]); return fakeImages(u); }, callClaude: autoClaude(calls) });
+  assert.deepEqual(loaded, [[3, 8]]);
+  assert.equal(calls[0].images.length, 3);
+  assert.deepEqual(calls[0].images.map((i) => i.index), [1, 2, 3]);
+  assert.match(calls[0].userText, /Picture 1 is Chelsea's face/);
+  assert.match(calls[0].system, /That model is not Chelsea and is not the product/);
+  assert.ok(r.prompt.startsWith('Use @image_1 for her face and hair exactly (same woman). Use @image_2 for the white ribbed crop top exactly'));
+  assert.ok(r.prompt.includes('Use @image_3 for the blue straight-leg jeans exactly'));
+  assert.deepEqual(r.pictures.map((p) => [p.n, p.role, p.label]), [[1, 'face', "Chelsea's face"], [2, 'product', 'white ribbed crop top'], [3, 'product', 'blue straight-leg jeans']]);
+  assert.equal(r.auto_version, 1);
+  assert.equal(r.needs_check, false);
+  assert.deepEqual(r.warnings, []);
+  assert.equal(r.notes.colour_word, 'blue');
+  const line = (await readFile(path.join(dir, LOG_NAME), 'utf8')).trim();
+  const row = JSON.parse(line);
+  assert.deepEqual(row.auto_pictures.map((p) => p.role), ['face', 'product', 'product']);
+  assert.equal(row.mode, 'auto');
+  assert.ok(!line.includes('QUJD'));
+  await rm(dir, { recursive: true });
+});
+
+test('auto: 8 pictures go through (cost cap arithmetic included); 9 are refused, never sliced', async () => {
+  const { dir, calls, deps } = await setup();
+  const realSized = async (u) => u.map((_, i) => IMG(i + 1));
+  const r = await writePrompt(autoReq({ image_urls: vl(8) }), { ...deps, loadImages: realSized, callClaude: autoClaude(calls) });
+  assert.equal(calls[0].images.length, 8);
+  assert.ok(calls[0].maxOutputTokens >= 1500);
+  // pictures 4-8 were not labelled by this answer: unknown, warned, held
+  assert.equal(r.needs_check, true);
+  assert.ok(r.warnings.includes("Picture 8 was not identified and is not named. Say what it is (e.g. 'picture 8 is the bag') and press Redo."));
+  assert.ok(!/@image_[4-8]/.test(r.prompt));
+  await assert.rejects(writePrompt(autoReq({ image_urls: vl(9) }), deps),
+    (e) => e.code === 'bad_request' && e.message === 'Auto reads at most 8 pictures, the most the image model takes. Remove 1.');
+  assert.equal(calls.length, 1);
+  await rm(dir, { recursive: true });
+});
+
+test('auto: the same link twice is refused; video, no pictures and a bad face picture are 400', async () => {
+  const { dir, deps } = await setup();
+  const twice = ['https://vidlab.ai/a.png', 'https://vidlab.ai/b.png', 'https://vidlab.ai/a.png'];
+  await assert.rejects(writePrompt(autoReq({ image_urls: twice }), deps),
+    (e) => e.code === 'bad_request' && e.message === 'The same picture is attached twice. Remove one and press Write prompt again.');
+  for (const c of [autoReq({ target: 'video' }), autoReq({ image_urls: [] }), autoReq({ face_picture: 4 }), autoReq({ face_picture: 0 }), autoReq({ face_picture: '1' })]) {
+    await assert.rejects(writePrompt(c, deps), (e) => e.code === 'bad_request' && e.status === 400, JSON.stringify(c).slice(0, 90));
+  }
+  // face_picture may be any attached picture in Auto
+  const r = await writePrompt(autoReq({ face_picture: 3 }), { ...deps, callClaude: autoClaude([]) });
+  assert.ok(r.prompt.startsWith('Use @image_3 for her face'));
+  assert.ok(r.warnings.some((w) => /Picture 1 was read as a face, but Chelsea's face is picture 3/.test(w)));
+  assert.equal(r.needs_check, true);
+  assert.equal(deps.ledger.snapshot().reserved, 0);
+  await rm(dir, { recursive: true });
+});
+
+test('auto: write mode still refuses 5 pictures and a face picture', async () => {
+  const { dir, deps } = await setup();
+  await assert.rejects(writePrompt({ mode: 'write', target: 'image', brief: 'x', image_urls: vl(5) }, deps), (e) => e.code === 'bad_request');
+  await assert.rejects(writePrompt({ mode: 'write', target: 'image', brief: 'x', image_urls: vl(1), face_picture: 1 }, deps), (e) => e.code === 'bad_request');
+  await rm(dir, { recursive: true });
+});
+
+test("auto: Haris's note goes to the writer as a claim to check; a conflict warns and holds", async () => {
+  const { dir, calls, deps } = await setup();
+  const ans = AUTO_ANSWER.replace('<conflicts>none</conflicts>', '<conflicts>picture 3: he says the bag, it shows jeans</conflicts>');
+  const r = await writePrompt(autoReq({ brief: 'picture 3 is the bag' }), { ...deps, callClaude: autoClaude(calls, ans) });
+  assert.match(calls[0].userText, /Haris says picture 3 is bag: check it against the photo/);
+  assert.ok(r.prompt.includes('Use @image_3 for the blue straight-leg jeans')); // never rewritten from the note
+  assert.ok(r.warnings.includes('You said picture 3 is bag, but the writer read it as blue straight-leg jeans: check it.'));
+  assert.ok(r.warnings.some((w) => /The writer says your note does not match/.test(w)));
+  assert.equal(r.needs_check, true);
+  await rm(dir, { recursive: true });
+});
+
+test('auto: writers other than Opus get the unmeasured warning and are held', async () => {
+  const { dir, deps } = await setup();
+  const r = await writePrompt(autoReq({ model: 'claude-sonnet-5-5' }), { ...deps, callClaude: autoClaude([]) });
+  assert.ok(r.warnings.includes('Labelling has not been measured for Claude Sonnet 5.5 yet: check every picture line.'));
+  assert.equal(r.needs_check, true);
+  // an Opus request answered by the backup model is unmeasured too
+  const f = await writePrompt(autoReq(), { ...deps, callClaude: autoClaude([], AUTO_ANSWER, 'claude-sonnet-5-5') });
+  assert.ok(f.warnings.some((w) => /not been measured for Claude Sonnet 5.5/.test(w)));
+  assert.equal(f.needs_check, true);
+  await rm(dir, { recursive: true });
+});
+
+test('stylist and write results carry no Auto fields', async () => {
+  const { dir, deps } = await setup();
+  const r = await writePrompt(stylistReq(), deps);
+  assert.ok(!('pictures' in r) && !('needs_check' in r) && !('auto_version' in r));
+  await rm(dir, { recursive: true });
+});

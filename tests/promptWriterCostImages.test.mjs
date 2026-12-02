@@ -164,3 +164,18 @@ test('more than 4 pictures is a bad_request; empty list gives none', async () =>
   assert.deepEqual(await loadImages([], { env: {} }), []);
   assert.equal(sniffType(Buffer.from('GIF89a')), null);
 });
+
+// ---------- Auto: up to 8 pictures ----------
+test('loadImages: deps.max lets Auto load 8 (indexed 1-8) and still refuses 9', async () => {
+  const urls = Array.from({ length: 8 }, (_, i) => `https://vidlab.ai/${i}.png`);
+  const imgs = await loadImages(urls, { fetch: async () => resp(PNG), loadSharp: noSharp, env: {}, max: 8 });
+  assert.deepEqual(imgs.map((i) => i.index), [1, 2, 3, 4, 5, 6, 7, 8]);
+  await assert.rejects(loadImages([...urls, 'https://vidlab.ai/9.png'], { fetch: async () => resp(PNG), loadSharp: noSharp, env: {}, max: 8 }),
+    (e) => e.code === 'bad_request' && /At most 8/.test(e.message));
+});
+
+test('8 pictures plus the rulebook-sized Auto brief fit under the default Opus per-call cap', () => {
+  const inputTokens = estimateInputTokens(16000, 8); // ~10 KB rulebook + ~6 KB Auto brief
+  const out = maxOutputTokensFor({ model: 'claude-opus-5-5', inputTokens, capUsd: perCallCapUsd({}), prices: getPrices({}) });
+  assert.ok(out >= 1500 && out <= 8000, String(out));
+});
