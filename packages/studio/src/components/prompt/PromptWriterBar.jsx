@@ -244,6 +244,8 @@ export default function PromptWriterBar({
       }
       const id = ++requestId.current;
       const snapshot = { prompt: live.current.prompt, urls };
+      // A new write supersedes any pending change retry, so Redo can never replay an older change.
+      history.current = { ...history.current, failed: null };
       const facePic = facePictureFor(personaFace, urls);
       const face = facePic ? { id: personaFace.id, n: facePic } : null;
       setBusyBoth(true);
@@ -335,6 +337,7 @@ export default function PromptWriterBar({
         // The retry stays until a change is actually applied (applyChange clears it): an unchanged
         // answer, or a held one that is dismissed, leaves Redo on this change, never a full rewrite.
         history.current = { ...history.current, failed: retry };
+        setCanRedo(true);
         setStatus({
           text: formatStatus(result, label),
           // The change's own warnings first, then the write's (picture labels and checks stay visible).
