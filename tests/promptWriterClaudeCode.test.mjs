@@ -383,3 +383,22 @@ test('claude-sub: served model comes from modelUsage; 401 only from the API erro
   assert.equal(servedModel({ modelUsage: { 'claude-opus-5-5': {}, 'claude-haiku-5-5': {} } }, 'claude-opus-5-5'), 'claude-opus-5-5');
   assert.equal(servedModel({ modelUsage: { 'claude-sonnet-5-5': {} } }, 'claude-opus-5-5'), 'claude-sonnet-5-5');
 });
+
+test('Auto clash comment (Haris, 2 Dec 2026): shown as advice, never holds, every piece kept', async () => {
+  const { f, dir, deps } = await indexSetup();
+  const clashText = AUTO_ANSWER.replace('</conflicts>', '</conflicts><clash>Red coat and pink skirt fight each other; a cream base layer would tie them together.</clash>');
+  const au = await writePrompt({ mode: 'auto', target: 'image', writer: 'claude-sub', brief: 'style it', image_urls: vl(2), face_picture: 1 }, {
+    ...deps,
+    callClaudeCode: async (r) => ({ text: clashText, usage: { input_tokens: 1, output_tokens: 1 }, stop: 'ok', model: r.model }),
+  });
+  const plain = await writePrompt({ mode: 'auto', target: 'image', writer: 'claude-sub', brief: 'style it', image_urls: vl(2), face_picture: 1 }, {
+    ...deps,
+    callClaudeCode: async (r) => ({ text: AUTO_ANSWER.replace('</conflicts>', '</conflicts><clash>none</clash>'), usage: { input_tokens: 1, output_tokens: 1 }, stop: 'ok', model: r.model }),
+  });
+  assert.equal(au.needs_check, false);
+  assert.ok(au.warnings.includes('Styling note: Red coat and pink skirt fight each other; a cream base layer would tie them together.'));
+  assert.equal(au.prompt, plain.prompt, 'the comment never changes the prompt');
+  assert.ok(!plain.warnings.some((w) => /Styling note/.test(w)));
+  await rm(dir, { recursive: true });
+  await rm(f.root, { recursive: true });
+});

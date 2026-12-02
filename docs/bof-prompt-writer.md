@@ -126,6 +126,14 @@ Rulings behind it (RULED, Haris, 2 Dec 2026):
 
 RULED (Haris, 2 Dec 2026), choosing between "tidy as recommended", "free ones only" and "only add costs": **"Free ones only"**. Reason: not given (earlier the same night, on paying per image: "why should i pay the £0.10 per image, when i pay for a sub"). Live env: `BOF_PROMPT_HIDDEN_WRITERS=claude,grok`, `BOF_PROMPT_FREE_LABELS=1`. The menu shows Claude Opus 5.5 on his Max plan (default) and Gemini on Antigravity; Grok on his membership joins once proven. Hidden writers' code is kept; clearing the env line and restarting brings them back.
 
+## Auto: clashing pieces (2 Dec 2026)
+
+When the attached pieces clash under the rulebook, Auto still dresses her in every piece exactly as sold and the writer adds one `<clash>` line (what clashes, and the one change that would tie it together). The app shows it as "Styling note: …" with the other advice. It never sets `needs_check`, never holds the result, and Generate is never blocked.
+
+RULED (Haris, 2 Dec 2026): "If I attach pieces at clash auto yes, should put them on her and add a note flagging the class, yeah, that would be good. J just as a comment, but i if I press push then that overrides it." Reason (his, in substance): he wants to know, but his choice of pieces stands.
+
+PROVISIONAL (agent; test: the next Auto eval run labels as well as the 42/42 of 2 Dec): adding the `<clash>` instruction to the Auto prompt is assumed not to change picture labelling.
+
 ## Not proven yet
 
 Grok's request shape and image support, agy's behaviour on the server, and whether the image tools honour `@image_N` are checked in the live tests, not by these unit tests.
