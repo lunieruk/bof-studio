@@ -28,10 +28,13 @@ import {
   pickWriter,
   writerKey,
   formatStatus,
+  fetchPersonas,
+  facePictureFor,
 } from "../../promptWriter.js";
 
 const STYLIST_HINT =
   "Picture 1 = her face, picture 2 = the product. Type the product in your own words.";
+const faceHint = (name) => `${name}'s face is picture 1. Add the product photo and type what you want.`;
 
 export default function PromptWriterBar({
   target = "image",
@@ -42,8 +45,13 @@ export default function PromptWriterBar({
   disabled = false,
   onBusyChange,
   textareaRef,
+  personaFace = null, // { id, name, url } once the studio has attached her face as picture 1
+  personaBusy = null, // name being attached right now, or null
+  onPersonaChange, // (persona | null) => void; the studio does the uploading
 }) {
-  const [prefs, setPrefs] = useState(() => ({ mode: "write", writerKey: null }));
+  const [prefs, setPrefs] = useState(() => ({ mode: "write", writerKey: null, persona: null }));
+  const [personas, setPersonas] = useState([]);
+  const [personaMenuOpen, setPersonaMenuOpen] = useState(false);
   const [writers, setWriters] = useState([]);
   const [loadError, setLoadError] = useState(null);
   const [loaded, setLoaded] = useState(false);
@@ -85,6 +93,15 @@ export default function PromptWriterBar({
     return () => ac.abort();
   }, []);
 
+  // Load the persona list (empty is normal: the picker is then hidden).
+  useEffect(() => {
+    const ac = new AbortController();
+    fetchPersonas({ signal: ac.signal })
+      .then(setPersonas)
+      .catch(() => {});
+    return () => ac.abort();
+  }, []);
+
   const updatePrefs = useCallback((patch) => {
     setPrefs((p) => {
       const next = { ...p, ...patch };
@@ -92,6 +109,18 @@ export default function PromptWriterBar({
       return next;
     });
   }, []);
+
+  // The saved pick follows what is really attached: when the studio has no face (attach failed,
+  // picture removed, model switched), the picker goes back to None. Never re-adds a face.
+  useEffect(() => {
+    if (prefs.persona && !personaFace && !personaBusy) updatePrefs({ persona: null });
+  }, [prefs.persona, personaFace, personaBusy, updatePrefs]);
+
+  const pickPersona = (p) => {
+    updatePrefs({ persona: p ? p.id : null });
+    pm.closeMenu(true);
+    onPersonaChange?.(p ? { id: p.id, name: p.name } : null);
+  };
 
   // If the strip unmounts mid-write (e.g. a Video workflow hides it), drop the
   // in-flight result and give Generate back, so a late answer can never
@@ -151,6 +180,7 @@ export default function PromptWriterBar({
           brief,
           image_urls: urls,
           model_name: modelName || "",
+          face_picture: mode === "stylist" ? facePictureFor(personaFace, urls) : undefined,
         });
         if (id !== requestId.current) return; // a newer request owns the box
         const label = writers.find((w) => w.id === result.writer && w.model === result.model)?.label || writer.label;
@@ -173,7 +203,7 @@ export default function PromptWriterBar({
         if (id === requestId.current) setBusyBoth(false);
       }
     },
-    [writer, mode, target, modelName, writers, applyResult, setBusyBoth],
+    [writer, mode, target, modelName, writers, applyResult, setBusyBoth, personaFace],
   );
 
   const onWrite = () => {
@@ -207,11 +237,27 @@ export default function PromptWriterBar({
     return () => document.removeEventListener("mousedown", onDown);
   }, [menuOpen]);
 
+  useEffect(() => {
+    if (!personaMenuOpen) return undefined;
+    const onDown = (e) => {
+      if (!containerRef.current?.contains(e.target)) setPersonaMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [personaMenuOpen]);
+
   const { triggerRef, menuRef, onTriggerKeyDown, onMenuKeyDown, closeMenu } = usePromptMenu({
     open: menuOpen,
     onOpen: () => setMenuOpen(true),
     onClose: () => setMenuOpen(false),
     selectionKey: writer ? writerKey(writer) : "",
+  });
+
+  const pm = usePromptMenu({
+    open: personaMenuOpen,
+    onOpen: () => setPersonaMenuOpen(true),
+    onClose: () => setPersonaMenuOpen(false),
+    selectionKey: prefs.persona || "",
   });
 
   const eyeFirst = status?.notes
@@ -224,7 +270,9 @@ export default function PromptWriterBar({
       ].filter(([, v]) => v)
     : [];
 
-  const controlsDisabled = disabled || busy;
+  const controlsDisabled = disabled || busy || !!personaBusy;
+  const selectedPersona = personas.find((p) => p.id === prefs.persona) || null;
+  const faceLabel = personaBusy ? `Attaching ${personaBusy}…` : personaFace ? personaFace.name : "Face: none";
 
   return (
     <div ref={containerRef} className="flex flex-col gap-1.5 px-1 pb-1">
@@ -239,6 +287,39 @@ export default function PromptWriterBar({
             </PromptSegmentOption>
           )}
         </PromptSegmentedControl>
+
+        {mode === "stylist" && personas.length > 0 && (
+          <div className="relative">
+            <button
+              type="button"
+              ref={pm.triggerRef}
+              onClick={() => setPersonaMenuOpen((o) => !o)}
+              onKeyDown={pm.onTriggerKeyDown}
+              disabled={controlsDisabled}
+              aria-haspopup="menu"
+              aria-expanded={personaMenuOpen}
+              className={promptControlClassName({ active: personaMenuOpen, compact: true, className: "disabled:opacity-50 disabled:cursor-not-allowed" })}
+            >
+              <span className={PROMPT_CONTROL_LABEL_CLASS}>{faceLabel}</span>
+              <PromptChevronIcon />
+            </button>
+            {personaMenuOpen && (
+              <PromptPopover ref={pm.menuRef} onKeyDown={pm.onMenuKeyDown} fitViewport className="w-[220px]">
+                <PromptPopoverHeader>Face</PromptPopoverHeader>
+                <PromptMenuList>
+                  <PromptMenuItem selected={!selectedPersona} onClick={() => pickPersona(null)}>
+                    None
+                  </PromptMenuItem>
+                  {personas.map((p) => (
+                    <PromptMenuItem key={p.id} selected={selectedPersona?.id === p.id} onClick={() => pickPersona(p)}>
+                      {p.name}
+                    </PromptMenuItem>
+                  ))}
+                </PromptMenuList>
+              </PromptPopover>
+            )}
+          </div>
+        )}
 
         <div className="relative">
           <button
@@ -312,7 +393,9 @@ export default function PromptWriterBar({
 
       {/* R16: everything below the control row scrolls inside a capped height so the panel stays small on a phone. */}
       <div className="flex max-h-[28vh] flex-col gap-1.5 overflow-y-auto custom-scrollbar">
-        {mode === "stylist" && <p className="text-xs text-white/40">{STYLIST_HINT}</p>}
+        {mode === "stylist" && (
+          <p className="text-xs text-white/40">{personaBusy ? `Attaching ${personaBusy}…` : personaFace ? faceHint(personaFace.name) : STYLIST_HINT}</p>
+        )}
         {loadError && <p className="text-xs text-amber-300/80">{loadError}</p>}
 
         {held && (

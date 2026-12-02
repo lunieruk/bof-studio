@@ -58,6 +58,26 @@ agy gets a whole task in a throwaway folder (`TASK.md` plus the pictures), start
 
 If the file and the hash disagree the Stylist refuses to run.
 
+## Persona picker
+
+In Stylist mode a "Face" menu lists the personas on the server. Picking one attaches her face as picture 1 (with a name badge on the thumbnail), so Haris adds only the product photo. Each pick fetches the face from this server and uploads it fresh to VidLab, so a stored link can never expire. The Stylist then sends `face_picture: 1` with the request: the writer is told picture 1 is her face (already known) and the other picture is the product, and the app fixes the roles itself (`@image_1` face, `@image_2` product) instead of reading them from the writer's `<picture_roles>`. The image generator receives the same list in the same order, so the face is `@image_1` there too.
+
+**Where the faces live.** The repo is public, so no face image is ever committed. They sit on the server's disk in the directory named by `BOF_PERSONAS_DIR` (on bof-01: `/home/<user>/bof-studio-personas`, shared by the live and test copies). If the variable is unset or the directory or `personas.json` is missing, the list is simply empty and the Face menu is hidden.
+
+`personas.json`:
+
+```json
+[{ "id": "example", "name": "Example", "face": "example-face.jpg" }]
+```
+
+- `id`: lower-case letters, digits and `-`, 1-32 characters.
+- `name`: shown in the menu and on the badge.
+- `face`: a bare file name in the same directory (no `/`, `\` or `..`). JPEG, PNG or WebP (checked from the file's bytes), at most 8 MB.
+
+**Adding a persona later.** Copy the image into the directory on the server, add one entry to `personas.json`, and reload the Studio page. No rebuild or restart is needed (the files are read on each request).
+
+**API.** `GET /api/bof/personas` returns `{ "personas": [{ "id", "name" }] }`. `GET /api/bof/personas/<id>/face` returns the image bytes with the sniffed `Content-Type`, `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff` (404 unknown id, 422 not a usable image). Both refuse cross-site requests. `POST /api/bof/prompt` accepts an optional `face_picture` (Stylist only): an integer from 1 to the number of pictures the writer is shown (at most 2), otherwise 400.
+
 ## Not proven yet
 
 Grok's request shape and image support, agy's behaviour on the server, and whether the image tools honour `@image_N` are checked in the live tests, not by these unit tests.

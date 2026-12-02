@@ -54,10 +54,10 @@ test('prefs round trip and tolerate junk', () => {
   const storage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
   savePrefs(storage, { mode: 'stylist', writerKey: 'claude|claude-opus-5-5' });
   assert.ok(store[PREFS_KEY]);
-  assert.deepEqual(loadPrefs(storage), { mode: 'stylist', writerKey: 'claude|claude-opus-5-5' });
+  assert.deepEqual(loadPrefs(storage), { mode: 'stylist', writerKey: 'claude|claude-opus-5-5', persona: null });
   store[PREFS_KEY] = '{{{';
-  assert.deepEqual(loadPrefs(storage), { mode: 'write', writerKey: null });
-  assert.deepEqual(loadPrefs(null), { mode: 'write', writerKey: null });
+  assert.deepEqual(loadPrefs(storage), { mode: 'write', writerKey: null, persona: null });
+  assert.deepEqual(loadPrefs(null), { mode: 'write', writerKey: null, persona: null });
 });
 
 test('pickWriter prefers the saved available writer, then the default, then any available', () => {
@@ -75,4 +75,49 @@ test('pickWriter prefers the saved available writer, then the default, then any 
 test('formatStatus', () => {
   assert.equal(formatStatus({ cost_usd: 0.0624, ms: 14200 }, 'Claude Opus 5.5'), 'Claude Opus 5.5 · $0.06 · 14s');
   assert.equal(formatStatus({ cost_usd: null, ms: 5000 }, 'Gemini (Antigravity)'), 'Gemini (Antigravity) · 5s');
+});
+
+import { fetchPersonas, facePictureFor, faceFirst, withFace } from '../packages/studio/src/promptWriter.js';
+
+test('fetchPersonas: returns the list, empty is fine, errors carry detail', async () => {
+  const l = await fetchPersonas({ fetchImpl: async (url) => { assert.equal(url, '/api/bof/personas'); return res(200, { personas: [{ id: 'ann', name: 'Ann' }, { bad: 1 }] }); } });
+  assert.deepEqual(l, [{ id: 'ann', name: 'Ann' }]);
+  assert.deepEqual(await fetchPersonas({ fetchImpl: async () => res(200, { personas: [] }) }), []);
+  await assert.rejects(fetchPersonas({ fetchImpl: async () => res(403, { detail: 'nope', code: 'cross_site' }) }), (e) => e.code === 'cross_site');
+  await assert.rejects(fetchPersonas({ fetchImpl: async () => res(200, {}) }), /Could not load/);
+});
+
+test('prefs: persona is saved, and old saved prefs without it load as null', () => {
+  const mem = {};
+  const storage = { getItem: (k) => mem[k] ?? null, setItem: (k, v) => { mem[k] = v; } };
+  savePrefs(storage, { mode: 'stylist', writerKey: 'claude|x', persona: 'ann' });
+  assert.deepEqual(loadPrefs(storage), { mode: 'stylist', writerKey: 'claude|x', persona: 'ann' });
+  mem[PREFS_KEY] = JSON.stringify({ mode: 'stylist', writerKey: 'claude|x' });
+  assert.equal(loadPrefs(storage).persona, null);
+  mem[PREFS_KEY] = JSON.stringify({ persona: 5 });
+  assert.equal(loadPrefs(storage).persona, null);
+  savePrefs(storage, { mode: 'write', writerKey: null });
+  assert.equal(JSON.parse(mem[PREFS_KEY]).persona, null);
+});
+
+test('facePictureFor: 1 only while the face is still picture 1', () => {
+  const f = { id: 'ann', name: 'Ann', url: 'u1' };
+  assert.equal(facePictureFor(f, ['u1', 'p']), 1);
+  assert.equal(facePictureFor(f, ['p', 'u1']), undefined);
+  assert.equal(facePictureFor(null, ['u1']), undefined);
+  assert.equal(facePictureFor(f, []), undefined);
+});
+
+test('faceFirst: moves the face to the front, removes duplicates, reports when it is gone', () => {
+  assert.deepEqual(faceFirst(['a', 'f', 'b', 'f'], 'f'), { urls: ['f', 'a', 'b'], present: true });
+  assert.deepEqual(faceFirst(['f', 'a'], 'f'), { urls: ['f', 'a'], present: true });
+  assert.deepEqual(faceFirst(['a', 'b'], 'f'), { urls: ['a', 'b'], present: false });
+  assert.deepEqual(faceFirst(['a'], null), { urls: ['a'], present: false });
+});
+
+test('withFace: swaps the old face for the new one at index 0; None removes it', () => {
+  assert.deepEqual(withFace(['old', 'p'], 'old', 'new'), ['new', 'p']);
+  assert.deepEqual(withFace(['p'], null, 'new'), ['new', 'p']);
+  assert.deepEqual(withFace(['old', 'p'], 'old', null), ['p']);
+  assert.deepEqual(withFace(['p', 'new'], 'old', 'new'), ['new', 'p']);
 });

@@ -213,3 +213,76 @@ test('isCrossSite: Sec-Fetch-Site rules', () => {
   assert.equal(isCrossSite(h('none')), false);
   assert.equal(isCrossSite(h(null)), false);
 });
+
+// ---------- face_picture (persona picker) ----------
+const SWAPPED_ANSWER = STYLIST_ANSWER.replace('face=1 product=2', 'face=2 product=1'); // writer's own roles: must be ignored
+const NO_ROLES_ANSWER = STYLIST_ANSWER.replace(/<picture_roles>.*?<\/picture_roles>\n/, '');
+
+test('face_picture 1 with two pictures: face is @image_1, product @image_2, brief names the face, no warning', async () => {
+  const { dir, calls, deps } = await setup({
+    callClaude: async (r) => { calls.push(r); return { text: NO_ROLES_ANSWER, usage: { input_tokens: 10, output_tokens: 10 }, stop: 'ok', model: r.model }; },
+  });
+  const r = await writePrompt(stylistReq({ face_picture: 1 }), deps);
+  assert.ok(r.prompt.startsWith('Use @image_1 for her face and hair exactly (same woman). Use @image_2 for the navy puffer exactly'));
+  assert.deepEqual(r.warnings, []);
+  assert.match(calls[0].userText, /Picture 1 is Chelsea's face/);
+  assert.match(calls[0].userText, /Picture 2 is the product photo/);
+  assert.match(calls[0].userText, /do not re-identify/);
+  assert.equal(r.brief_version, 2);
+  await rm(dir, { recursive: true });
+});
+
+test('face_picture 2 swaps the roles, and the writer\'s own roles are ignored', async () => {
+  const { dir, calls, deps } = await setup();
+  const r = await writePrompt(stylistReq({ face_picture: 2 }), deps); // STYLIST_ANSWER says face=1 product=2
+  assert.ok(r.prompt.startsWith('Use @image_2 for her face and hair exactly (same woman). Use @image_1 for the navy puffer exactly'));
+  assert.deepEqual(r.warnings, []);
+  assert.match(calls[0].userText, /Picture 2 is Chelsea's face/);
+  assert.match(calls[0].userText, /Picture 1 is the product photo/);
+  const r2 = await writePrompt(stylistReq({ face_picture: 1 }), { ...deps, callClaude: async (q) => ({ text: SWAPPED_ANSWER, usage: { input_tokens: 10, output_tokens: 10 }, stop: 'ok', model: q.model }) });
+  assert.ok(r2.prompt.startsWith('Use @image_1 for her face and hair exactly'));
+  await rm(dir, { recursive: true });
+});
+
+test('face_picture with one picture: face only, product described in words, no "could not tell" warning', async () => {
+  const { dir, calls, deps } = await setup();
+  const r = await writePrompt(stylistReq({ face_picture: 1, image_urls: ['https://vidlab.ai/a.png'] }), deps);
+  assert.ok(r.prompt.startsWith('Use @image_1 for her face and hair exactly (same woman). She wears shape, colour'));
+  assert.ok(!r.warnings.some((w) => /Could not tell/.test(w)));
+  assert.match(calls[0].userText, /There is no product photo/);
+  await rm(dir, { recursive: true });
+});
+
+test('face_picture out of range, wrong type or in write mode is a 400 and nothing is spent', async () => {
+  const { dir, deps } = await setup();
+  const two = ['https://vidlab.ai/a.png', 'https://vidlab.ai/b.png'];
+  const cases = [
+    stylistReq({ face_picture: 0 }), stylistReq({ face_picture: 3 }), stylistReq({ face_picture: 1.5 }),
+    stylistReq({ face_picture: '1' }), stylistReq({ face_picture: -1 }),
+    stylistReq({ face_picture: 2, image_urls: ['https://vidlab.ai/a.png'] }),
+    // 3 pictures sent, writer only sees 2: picture 3 can't be the face
+    stylistReq({ face_picture: 3, image_urls: [...two, 'https://vidlab.ai/c.png'] }),
+    { mode: 'write', target: 'image', brief: 'x', face_picture: 1, image_urls: ['https://vidlab.ai/a.png'] },
+  ];
+  for (const c of cases) {
+    await assert.rejects(writePrompt(c, deps), (e) => e.code === 'bad_request' && e.status === 400, JSON.stringify(c.face_picture));
+  }
+  assert.equal(deps.ledger.snapshot().spent, 0);
+  await rm(dir, { recursive: true });
+});
+
+test('face_picture with 3 pictures sent: face 1, product 2, third not named', async () => {
+  const { dir, deps } = await setup();
+  const r = await writePrompt(stylistReq({ face_picture: 1, image_urls: ['https://vidlab.ai/1.png', 'https://vidlab.ai/2.png', 'https://vidlab.ai/3.png'] }), deps);
+  assert.ok(r.prompt.startsWith('Use @image_1 for her face'));
+  assert.deepEqual(r.warnings, ['Pictures 3+ are not named in the prompt.']);
+  await rm(dir, { recursive: true });
+});
+
+test('without face_picture the writer decides the roles as before', async () => {
+  const { dir, calls, deps } = await setup();
+  const r = await writePrompt(stylistReq(), deps);
+  assert.match(calls[0].userText, /One may be Chelsea's face/);
+  assert.ok(r.prompt.startsWith('Use @image_1 for her face'));
+  await rm(dir, { recursive: true });
+});

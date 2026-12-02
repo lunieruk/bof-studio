@@ -58,6 +58,7 @@ import {
   promptMediaButtonClassName,
 } from "./prompt/PromptComposer.jsx";
 import PromptWriterBar from "./prompt/PromptWriterBar.jsx";
+import { faceFirst, withFace } from "../promptWriter.js";
 import en from "../messages/en/imageStudio.json";
 import zh from "../messages/zh/imageStudio.json";
 import { resolveCopy } from "../i18nUtils";
@@ -1007,6 +1008,15 @@ export default function ImageStudio({
   const [prompt, setPrompt] = useState("");
   const [writingPrompt, setWritingPrompt] = useState(false); // the "Write prompt" strip is busy
   const [uploadedImageUrls, setUploadedImageUrls] = useState([]);
+  // Persona picker: her face is attached as picture 1. personaFace = { id, name, url } once attached;
+  // personaBusy = her name while the face is being fetched and uploaded.
+  const [personaFace, setPersonaFace] = useState(null);
+  const [personaBusy, setPersonaBusy] = useState(null);
+  const personaPickId = useRef(0);
+  const personaFaceRef = useRef(null);
+  personaFaceRef.current = personaFace;
+  const uploadedUrlsRef = useRef([]);
+  uploadedUrlsRef.current = uploadedImageUrls;
   const [swapImageUrl, setSwapImageUrl] = useState(null);
   const [uploadHistory, setUploadHistory] = useState([]); // persisted reference images history
 
@@ -1084,6 +1094,7 @@ export default function ImageStudio({
         if (data.selectedEffect) setSelectedEffect(data.selectedEffect);
         if (data.prompt) setPrompt(data.prompt);
         if (data.uploadedImageUrls) setUploadedImageUrls(data.uploadedImageUrls);
+        if (data.personaFace?.url && data.personaFace?.name) setPersonaFace(data.personaFace);
         if (data.uploadHistory) setUploadHistory(data.uploadHistory);
         if (data.batchSize) setBatchSize(data.batchSize);
         if (data.localHistory) setLocalHistory(data.localHistory);
@@ -1108,6 +1119,7 @@ export default function ImageStudio({
           modelParameterValues,
           prompt,
           uploadedImageUrls,
+          personaFace,
           uploadHistory,
           batchSize,
           localHistory,
@@ -1128,6 +1140,7 @@ export default function ImageStudio({
     modelParameterValues,
     prompt,
     uploadedImageUrls,
+    personaFace,
     uploadHistory,
     batchSize,
     localHistory,
@@ -1294,6 +1307,7 @@ export default function ImageStudio({
       if (target.model.id !== selection.selectedModelId || target.mode !== currentMode) {
         applySelectedVariant(target, target.mode, family);
       }
+      return true;
     },
     [applySelectedVariant],
   );
@@ -1310,6 +1324,69 @@ export default function ImageStudio({
     );
     if (target) applySelectedVariant(target, "t2i", family);
   }, [applySelectedVariant]);
+
+  // Persona picker. Pick: fetch her face from this server, upload it fresh to VidLab (so a stored
+  // link can never expire), and put it first in the list through the same path as an upload.
+  // None (or a failure) removes her face thumbnail.
+  const handlePersonaChange = useCallback(
+    async (persona) => {
+      const pick = ++personaPickId.current;
+      const old = personaFaceRef.current;
+      const dropOld = () => {
+        setPersonaFace(null);
+        if (!old) return;
+        const before = uploadedUrlsRef.current;
+        const rest = before.filter((u) => u !== old.url);
+        setUploadedImageUrls(rest);
+        if (rest.length === 0 && before.length > 0) handleUploadClear();
+      };
+      if (!persona) {
+        setPersonaBusy(null);
+        dropOld();
+        return;
+      }
+      setPersonaBusy(persona.name);
+      try {
+        const res = await fetch(`/api/bof/personas/${encodeURIComponent(persona.id)}/face`, { cache: "no-store" });
+        if (!res.ok) {
+          let detail = "";
+          try { detail = (await res.json())?.detail || ""; } catch {}
+          throw new Error(detail || `Could not load ${persona.name}'s face.`);
+        }
+        const blob = await res.blob();
+        const type = blob.type && blob.type.startsWith("image/") ? blob.type : "image/jpeg";
+        const ext = type === "image/png" ? "png" : type === "image/webp" ? "webp" : "jpg";
+        const file = new File([blob], `${persona.id}-face.${ext}`, { type });
+        const url = await uploadFile(apiKey, file);
+        if (pick !== personaPickId.current) return; // a newer pick owns the state
+        const next = withFace(uploadedUrlsRef.current, old?.url, url);
+        if (!handleUploadSelect({ urls: next })) throw new Error(`Could not attach ${persona.name}'s face to this model.`);
+        setPersonaFace({ id: persona.id, name: persona.name, url });
+        setPersonaBusy(null);
+      } catch (err) {
+        if (pick !== personaPickId.current) return;
+        toast.error(err?.message || `Could not attach ${persona.name}.`);
+        setPersonaBusy(null);
+        dropOld();
+      }
+    },
+    [apiKey, handleUploadSelect, handleUploadClear],
+  );
+
+  // Order guarantee: whenever the list changes (upload, drop, remove, model switch), her face is
+  // moved to index 0 and duplicates removed. If her face is no longer in the list, the badge is
+  // cleared (the picker follows back to None) and it is never re-added.
+  useEffect(() => {
+    if (!personaFace || personaBusy) return;
+    const { urls, present } = faceFirst(uploadedImageUrls, personaFace.url);
+    if (!present) {
+      setPersonaFace(null);
+      return;
+    }
+    if (urls.length !== uploadedImageUrls.length || urls.some((u, i) => u !== uploadedImageUrls[i])) {
+      setUploadedImageUrls(urls);
+    }
+  }, [uploadedImageUrls, personaFace, personaBusy]);
 
   // ── Model selection ──────────────────────────────────────────────────────
   const handleModelSelect = (pickerEntry, category = "all") => {
@@ -1357,7 +1434,7 @@ export default function ImageStudio({
 
   // ── Generation ───────────────────────────────────────────────────────────
   const handleGenerate = async () => {
-    if (generating) return;
+    if (generating || personaBusy) return;
 
     if (imageMode) {
       if (uploadedImageUrls.length === 0) {
@@ -1623,7 +1700,8 @@ export default function ImageStudio({
             {/* Inline list of uploaded files */}
             <div className="flex items-center gap-2.5 flex-wrap">
               {uploadedImageUrls && uploadedImageUrls.length > 0 && uploadedImageUrls.map((url, idx) => (
-                <div key={url} className={PROMPT_MEDIA_PREVIEW_CLASS}>
+                <div key={url} className="relative shrink-0">
+                <div className={PROMPT_MEDIA_PREVIEW_CLASS}>
                   <img src={url} alt="" className="w-full h-full object-cover" />
                   <button
                     type="button"
@@ -1636,6 +1714,12 @@ export default function ImageStudio({
                   >
                     ×
                   </button>
+                </div>
+                {personaFace && url === personaFace.url && (
+                  <span className="pointer-events-none absolute -bottom-1 -left-1 max-w-[4.5rem] truncate rounded-full bg-[#22d3ee] px-1.5 py-px text-[10px] font-bold leading-tight text-black shadow">
+                    {personaFace.name}
+                  </span>
+                )}
                 </div>
               ))}
               
@@ -1683,6 +1767,9 @@ export default function ImageStudio({
               disabled={generating}
               onBusyChange={setWritingPrompt}
               textareaRef={textareaRef}
+              personaFace={personaFace}
+              personaBusy={personaBusy}
+              onPersonaChange={handlePersonaChange}
             />
           </div>
 
@@ -1899,7 +1986,7 @@ export default function ImageStudio({
             {/* Generate button */}
             <PromptAction
               onClick={handleGenerate}
-              disabled={generating || writingPrompt}
+              disabled={generating || writingPrompt || !!personaBusy}
             >
               {generating ? (
                 <>

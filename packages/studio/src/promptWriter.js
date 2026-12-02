@@ -2,6 +2,7 @@
 // The server side lives in lib/bof/prompt-writer/ and is served at /api/bof/prompt.
 
 export const PROMPT_API = '/api/bof/prompt';
+export const PERSONAS_API = '/api/bof/personas';
 export const PREFS_KEY = 'bof_prompt_writer_prefs';
 export const CLIENT_TIMEOUT_MS = 180000;
 
@@ -91,15 +92,16 @@ export function loadPrefs(storage) {
     return {
       mode: p.mode === 'stylist' ? 'stylist' : 'write',
       writerKey: typeof p.writerKey === 'string' ? p.writerKey : null,
+      persona: typeof p.persona === 'string' && p.persona ? p.persona : null,
     };
   } catch {
-    return { mode: 'write', writerKey: null };
+    return { mode: 'write', writerKey: null, persona: null };
   }
 }
 
 export function savePrefs(storage, prefs) {
   try {
-    storage?.setItem(PREFS_KEY, JSON.stringify({ mode: prefs.mode, writerKey: prefs.writerKey }));
+    storage?.setItem(PREFS_KEY, JSON.stringify({ mode: prefs.mode, writerKey: prefs.writerKey, persona: prefs.persona || null }));
   } catch {
     // private mode / quota: preferences just don't persist
   }
@@ -122,4 +124,35 @@ export function formatStatus(result, label) {
   if (typeof result.cost_usd === 'number') bits.push(`$${result.cost_usd.toFixed(2)}`);
   if (typeof result.ms === 'number') bits.push(`${Math.round(result.ms / 1000)}s`);
   return bits.join(' · ');
+}
+
+/** GET the persona list: [{ id, name }]. An empty list is normal (no personas on this server). */
+export async function fetchPersonas({ fetchImpl = globalThis.fetch, signal } = {}) {
+  const res = await fetchImpl(PERSONAS_API, { method: 'GET', signal, cache: 'no-store' });
+  const json = await readJson(res);
+  if (!res.ok || !Array.isArray(json?.personas)) {
+    throw new PromptWriterError(json?.detail || 'Could not load the personas.', { code: json?.code, status: res.status });
+  }
+  return json.personas.filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string');
+}
+
+/** Stylist only: 1 when the attached face is still picture 1, else undefined (the writer decides). */
+export function facePictureFor(personaFace, urls) {
+  return personaFace?.url && Array.isArray(urls) && urls[0] === personaFace.url ? 1 : undefined;
+}
+
+/**
+ * The face always leads: move the face URL to index 0 and drop duplicates of it.
+ * Returns { urls, present }; present=false (list unchanged) when the face is no longer in the list.
+ */
+export function faceFirst(urls, faceUrl) {
+  const list = Array.isArray(urls) ? urls : [];
+  if (!faceUrl || !list.includes(faceUrl)) return { urls: list, present: false };
+  return { urls: [faceUrl, ...list.filter((u) => u !== faceUrl)], present: true };
+}
+
+/** Replace the previous persona face (if any) with a new one at index 0, keeping the other pictures in order. */
+export function withFace(urls, oldFaceUrl, newFaceUrl) {
+  const others = (Array.isArray(urls) ? urls : []).filter((u) => u !== oldFaceUrl && u !== newFaceUrl);
+  return newFaceUrl ? [newFaceUrl, ...others] : others;
 }
