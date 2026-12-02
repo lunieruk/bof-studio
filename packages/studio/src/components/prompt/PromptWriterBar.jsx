@@ -364,6 +364,7 @@ export default function PromptWriterBar({
       });
       setPrompt(last.before);
       setHeld(null);
+      setStatus(null);
       setChangeText(last.ask);
       setCanUndo(true);
       setCanRedo(true);
