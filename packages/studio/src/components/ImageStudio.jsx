@@ -2095,6 +2095,7 @@ export default function ImageStudio({
               personaFace={personaFace}
               personaBusy={personaBusy}
               onPersonaChange={handlePersonaChange}
+              roomUrl={roomSel?.url || null}
             />
             <RoomPicker
               room={roomSel}
