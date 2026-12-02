@@ -37,6 +37,8 @@ Errors: `{ detail, error, code }` with codes `bad_request` 400, `image_unreadabl
 | `BOF_CLAUDE_OAUTH_TOKEN_FILE` | path to a file holding the `claude setup-token` login token (file only, never the value in env) | none (writer greyed out) |
 | `BOF_CLAUDE_BIN` | path to the `claude` binary | `claude` |
 | `BOF_PROMPT_DEFAULT_WRITER` | writer id the picker and a writer-less request default to, e.g. `claude-sub` (unknown or hidden id: ignored) | Claude Opus 5.5 |
+| `BOF_PROMPT_HIDDEN_WRITERS` | writers to hide from the menu AND refuse on the server: comma list of ids (`claude,grok`) or `id:model` (`claude:claude-sonnet-5-5`). Live since 2 Dec 2026: `claude,grok` (free ones only) | none |
+| `BOF_PROMPT_FREE_LABELS` | `1` puts the cost in each writer's name ("· your Max plan (free)", "· pay per use") | off |
 
 ## Spend control
 
@@ -107,6 +109,22 @@ Why: with a face and several product photos, a wrong picture number names the wr
 - **The bar.** A third button (label in `AUTO_MODE_LABEL`), the Face menu, and after each write a strip of 28 px thumbnails with each picture's number and label (unknown in amber). The picture list a prompt was written for is kept in local storage; while the box holds `@image_` numbers and the attached pictures differ, the bar shows a persistent warning to write again.
 - **Log.** Auto lines add `auto_pictures` (number, role, label); still no image data.
 - **Eval.** `node scripts/auto-label-eval.mjs <folder> --runs N [--shuffle] [--writer claude|claude-sub|grok|gemini] [--model …]` runs the real writer on local pictures plus `truth.json` (format in the script header) and prints per-run scores and total spend. It makes paid calls: run it on bof-01, with pictures kept outside the repo.
+
+## Change it (2 Dec 2026)
+
+After a write, a "Change it…" box appears under the bar. Haris types what to change in his own words; the writer returns the same prompt with only that change (`change: { prompt, ask }` on the POST). The prompt sent is the box as it is now, so his hand edits are kept. Works in Write, Stylist and Auto, with any writer.
+
+- The bar shows **You asked:** (his first brief) and a **Then:** line per change, plus a **Now:** line listing the sentences that changed and the writer's note.
+- Undo steps back one change at a time (the change text goes back in the box to edit); Redo asks again.
+- Picture references: the server compares the `@image_N` sequence before and after. If it moved, the result waits behind **Apply change** with a warning (same fail-closed rule as Auto).
+
+Rulings behind it (RULED, Haris, 2 Dec 2026):
+- Asked for: "the rpompt, i want to change something or edit the prompt further. how would this workfdlow look? bc rn it says soemthing wrong, sbut says i can 'say if i want' but dont know how to?" Reason: not given.
+- On the playback "once a prompt is written, you tell the writer in your own words what to change, and it sends back the same prompt with only that change made, keeping every picture reference exactly where it was": "yes but i also want to see what i initially asked too". Reason: not given.
+
+## Writer menu: free ones only (2 Dec 2026)
+
+RULED (Haris, 2 Dec 2026), choosing between "tidy as recommended", "free ones only" and "only add costs": **"Free ones only"**. Reason: not given (earlier the same night, on paying per image: "why should i pay the £0.10 per image, when i pay for a sub"). Live env: `BOF_PROMPT_HIDDEN_WRITERS=claude,grok`, `BOF_PROMPT_FREE_LABELS=1`. The menu shows Claude Opus 5.5 on his Max plan (default) and Gemini on Antigravity; Grok on his membership joins once proven. Hidden writers' code is kept; clearing the env line and restarting brings them back.
 
 ## Not proven yet
 
