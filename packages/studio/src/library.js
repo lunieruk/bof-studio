@@ -148,8 +148,8 @@ export function sendAttach(detail) {
 
 export function verdictTone(klass) {
   const k = String(klass || '').toLowerCase();
-  if (/^(pass|ok|good|a|usable|approved)/.test(k)) return 'good';
-  if (/^(fail|bad|reject|d|e)/.test(k)) return 'bad';
+  if (/^(pass|ok|good|usable|approved|a$)/.test(k)) return 'good';
+  if (/^(fail|bad|reject|d$|e$)/.test(k)) return 'bad';
   return k ? 'warn' : 'none';
 }
 
