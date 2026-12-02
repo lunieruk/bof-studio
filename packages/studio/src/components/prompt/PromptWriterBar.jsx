@@ -112,9 +112,12 @@ export default function PromptWriterBar({
 
   // The saved pick follows what is really attached: when the studio has no face (attach failed,
   // picture removed, model switched), the picker goes back to None. Never re-adds a face.
+  // Only a bar that can attach faces (Image Studio) may clear it; the hidden Video bar shares
+  // these prefs and never has a face, so it must not reset the pick.
   useEffect(() => {
+    if (!onPersonaChange) return;
     if (prefs.persona && !personaFace && !personaBusy) updatePrefs({ persona: null });
-  }, [prefs.persona, personaFace, personaBusy, updatePrefs]);
+  }, [onPersonaChange, prefs.persona, personaFace, personaBusy, updatePrefs]);
 
   const pickPersona = (p) => {
     updatePrefs({ persona: p ? p.id : null });
@@ -271,7 +274,7 @@ export default function PromptWriterBar({
     : [];
 
   const controlsDisabled = disabled || busy || !!personaBusy;
-  const selectedPersona = personas.find((p) => p.id === prefs.persona) || null;
+  const selectedPersona = personas.find((p) => p.id === (personaFace?.id ?? prefs.persona)) || null;
   const faceLabel = personaBusy ? `Attaching ${personaBusy}…` : personaFace ? personaFace.name : "Face: none";
 
   return (
