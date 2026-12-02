@@ -211,3 +211,33 @@ test('fix 7: only an image-target result changes the saved Auto record; video wr
   assert.equal(autoRecordAfterApply({ mode: 'stylist', target: 'image' }, ['a'], null), null);
   assert.deepEqual(autoRecordAfterApply({ mode: 'auto', target: 'image' }, ['a', 'b'], { id: 'chelsea', n: 1 }), { urls: ['a', 'b'], face: { id: 'chelsea', n: 1 } });
 });
+
+// ---------- Change it ----------
+import { loadConvo, saveConvo, changeRequestBody, describeChanged, CONVO_KEY } from '../packages/studio/src/promptWriter.js';
+
+const convoStore = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), m }; };
+
+test('convo: save, load, clear; junk and missing fields are dropped', () => {
+  const st = convoStore();
+  assert.equal(loadConvo(st), null);
+  saveConvo(st, { brief: 'cream hoodie', changes: ['hood up', 7], written: 'P', target: 'image' });
+  assert.deepEqual(loadConvo(st), { brief: 'cream hoodie', changes: ['hood up'], written: 'P', target: 'image' });
+  saveConvo(st, null);
+  assert.equal(loadConvo(st), null);
+  st.setItem(CONVO_KEY, '{bad');
+  assert.equal(loadConvo(st), null);
+  st.setItem(CONVO_KEY, JSON.stringify({ brief: 'x' }));
+  assert.equal(loadConvo(st), null);
+});
+
+test('changeRequestBody sends the prompt as it is now and the ask, with the same writer and pictures', () => {
+  const b = changeRequestBody({ mode: 'auto', target: 'image', writer: { id: 'claude-sub', model: 'm' }, brief: 'b', urls: ['u1'], modelName: 'GPT Image', prompt: 'P', ask: 'hood up' });
+  assert.deepEqual(b, { mode: 'auto', target: 'image', writer: 'claude-sub', model: 'm', brief: 'b', image_urls: ['u1'], model_name: 'GPT Image', change: { prompt: 'P', ask: 'hood up' } });
+});
+
+test('describeChanged', () => {
+  assert.equal(describeChanged(null), null);
+  assert.equal(describeChanged({ added: [], more: 0, removed: 0 }), null);
+  assert.equal(describeChanged({ added: ['Hood up.'], more: 0, removed: 1 }), 'Now: Hood up. (1 line removed)');
+  assert.equal(describeChanged({ added: ['A.', 'B.'], more: 2, removed: 0 }), 'Now: A. B. (+2 more)');
+});

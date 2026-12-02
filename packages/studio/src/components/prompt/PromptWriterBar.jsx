@@ -36,6 +36,10 @@ import {
   saveAutoLabels,
   autoRecordAfterApply,
   pictureStrip,
+  loadConvo,
+  saveConvo,
+  changeRequestBody,
+  describeChanged,
 } from "../../promptWriter.js";
 
 const STYLIST_HINT =
@@ -78,12 +82,17 @@ export default function PromptWriterBar({
   const [canRedo, setCanRedo] = useState(false);
   // Auto: the picture list the box's @image numbers were written for ({ urls } or null), kept across reloads.
   const [autoRecord, setAutoRecord] = useState(null);
+  // "Change it": what Haris first asked + each change since ({ brief, changes, written } or null).
+  const [convo, setConvo] = useState(null);
+  const [changeText, setChangeText] = useState("");
 
   // Latest values for async callbacks.
   const live = useRef({ prompt, urls: imageUrls });
   live.current = { prompt, urls: imageUrls };
   const requestId = useRef(0);
-  const history = useRef({ brief: null, written: null }); // brief = what Haris typed; written = last prompt we inserted
+  // brief = what Haris typed; written = last prompt we inserted; steps = changes applied since
+  // ({ ask, before }), so Undo steps back one change at a time; undone = the last change undone (for Redo).
+  const history = useRef({ brief: null, written: null, steps: [], undone: null });
   const containerRef = useRef(null);
 
   const mode = target === "video" ? "write" : prefs.mode;
@@ -93,6 +102,7 @@ export default function PromptWriterBar({
   useEffect(() => {
     setPrefs(loadPrefs(window.localStorage));
     setAutoRecord(loadAutoLabels(window.localStorage));
+    setConvo(loadConvo(window.localStorage));
   }, []);
 
   // Load the writer list.
@@ -163,6 +173,11 @@ export default function PromptWriterBar({
     [onBusyChange],
   );
 
+  const updateConvo = useCallback((next) => {
+    setConvo(next);
+    saveConvo(window.localStorage, next);
+  }, []);
+
   const applyResult = useCallback(
     (result, brief, urls, face) => {
       // Auto: remember which pictures the @image numbers belong to (and which slot holds the
@@ -172,14 +187,38 @@ export default function PromptWriterBar({
         saveAutoLabels(window.localStorage, record);
         setAutoRecord(record);
       }
-      history.current = { brief, written: result.prompt };
+      history.current = { brief, written: result.prompt, steps: [], undone: null };
+      updateConvo({ brief, changes: [], written: result.prompt, target });
       setPrompt(result.prompt);
       setCanUndo(true);
       setCanRedo(false);
       setHeld(null);
       requestAnimationFrame(() => textareaRef?.current?.focus());
     },
-    [setPrompt, textareaRef],
+    [setPrompt, textareaRef, updateConvo, target],
+  );
+
+  // A change goes in as one Undo step; replaceLast = Redo of the latest change (another take).
+  const applyChange = useCallback(
+    (result, ask, before, replaceLast = false) => {
+      const h = history.current;
+      const steps = replaceLast ? h.steps.slice(0, -1) : h.steps;
+      history.current = { ...h, written: result.prompt, steps: [...steps, { ask, before }], undone: null };
+      setConvo((c) => {
+        const base = c || { brief: h.brief || "", changes: [], target };
+        const changes = replaceLast ? base.changes.slice(0, -1) : base.changes;
+        const next = { ...base, changes: [...changes, ask], written: result.prompt };
+        saveConvo(window.localStorage, next);
+        return next;
+      });
+      setPrompt(result.prompt);
+      setCanUndo(true);
+      setCanRedo(true);
+      setHeld(null);
+      setChangeText("");
+      requestAnimationFrame(() => textareaRef?.current?.focus());
+    },
+    [setPrompt, textareaRef, target],
   );
 
   const run = useCallback(
@@ -244,25 +283,120 @@ export default function PromptWriterBar({
     [writer, mode, target, modelName, writers, applyResult, setBusyBoth, personaFace],
   );
 
+  const runChange = useCallback(
+    async (ask, before, { replaceLast = false } = {}) => {
+      if (!writer) {
+        toast.error("No prompt writer is available on this server.");
+        return;
+      }
+      if (!ask.trim()) {
+        toast.error("Say what you want changed first.");
+        return;
+      }
+      if (!before.trim()) {
+        toast.error("There is no prompt to change yet. Write one first.");
+        return;
+      }
+      const urls = [...live.current.urls];
+      const id = ++requestId.current;
+      const snapshot = { prompt: live.current.prompt, urls };
+      setBusyBoth(true);
+      setStatus(null);
+      setHeld(null);
+      try {
+        const result = await requestPrompt(
+          changeRequestBody({
+            mode, target, writer, brief: convo?.brief ?? history.current.brief ?? "", urls, modelName, prompt: before, ask: ask.trim(),
+          }),
+        );
+        if (id !== requestId.current) return;
+        const label = writers.find((w) => w.id === result.writer && w.model === result.model)?.label || writer.label;
+        const changedLine = describeChanged(result.changed);
+        setStatus({
+          text: formatStatus(result, label),
+          warnings: result.warnings || [],
+          notes: null,
+          costNote: result.cost_note,
+          strip: null,
+          changed: result.unchanged ? "The writer made no change. Try saying it another way." : changedLine,
+        });
+        // Redo of a change restores the prompt it started from first, so compare against that.
+        if (shouldHold({ snapshot, current: live.current })) {
+          setHeld({ kind: "change", result, ask: ask.trim(), before, replaceLast, reason: "changed" });
+          toast("Your prompt or pictures changed while it was writing. The changed prompt is waiting for you.");
+        } else if (result.needs_check) {
+          setHeld({ kind: "change", result, ask: ask.trim(), before, replaceLast, reason: "pictures" });
+        } else {
+          applyChange(result, ask.trim(), before, replaceLast);
+        }
+      } catch (err) {
+        if (id !== requestId.current) return;
+        if (err.code === "bad_format") console.warn("Prompt writer returned an unusable format. Raw answer:", err.raw);
+        toast.error(err.message);
+      } finally {
+        if (id === requestId.current) setBusyBoth(false);
+      }
+    },
+    [writer, mode, target, modelName, writers, convo, applyChange, setBusyBoth],
+  );
+
+  const onChange = () => runChange(changeText, live.current.prompt);
+
   const onWrite = () => {
     const text = live.current.prompt;
     if (mode !== "write" && isAlreadyWritten(text, history.current.written)) {
-      toast("This is already a written prompt. Redo for another take, or Undo to change your brief.");
+      toast("This is already a written prompt. Use Change it to adjust it, Redo for another take, or Undo to change your brief.");
       return;
     }
     run(text);
   };
   const onUndo = () => {
-    if (history.current.brief == null) return;
-    setPrompt(history.current.brief);
+    const h = history.current;
+    if (h.steps.length) {
+      // Step back one change: the box gets the prompt as it was before it.
+      const last = h.steps[h.steps.length - 1];
+      history.current = { ...h, steps: h.steps.slice(0, -1), written: last.before, undone: last };
+      setConvo((c) => {
+        if (!c) return c;
+        const next = { ...c, changes: c.changes.slice(0, -1), written: last.before };
+        saveConvo(window.localStorage, next);
+        return next;
+      });
+      setPrompt(last.before);
+      setHeld(null);
+      setChangeText(last.ask);
+      setCanUndo(true);
+      setCanRedo(true);
+      requestAnimationFrame(() => textareaRef?.current?.focus());
+      return;
+    }
+    if (h.brief == null) return;
+    history.current = { ...h, undone: null };
+    updateConvo(null);
+    setPrompt(h.brief);
     setHeld(null);
     setCanUndo(false);
     setCanRedo(true);
     requestAnimationFrame(() => textareaRef?.current?.focus());
   };
   const onRedo = () => {
-    if (history.current.brief == null) return;
-    run(history.current.brief);
+    const h = history.current;
+    // After undoing a change: ask for it again. After a change: another take of the latest one.
+    if (h.undone) {
+      setPrompt(h.undone.before);
+      live.current = { ...live.current, prompt: h.undone.before };
+      runChange(h.undone.ask, h.undone.before);
+      return;
+    }
+    if (h.steps.length) {
+      const last = h.steps[h.steps.length - 1];
+      setPrompt(last.before);
+      live.current = { ...live.current, prompt: last.before };
+      runChange(last.ask, last.before, { replaceLast: true });
+      return;
+    }
+    if (h.brief == null) return;
+    run(h.brief);
   };
 
   // Close the writer menu on an outside click.
@@ -311,6 +445,8 @@ export default function PromptWriterBar({
   const controlsDisabled = disabled || busy || !!personaBusy;
   const selectedPersona = personas.find((p) => p.id === (personaFace?.id ?? prefs.persona)) || null;
   const autoStale = target !== "video" && autoPicturesStale({ record: autoRecord, prompt, urls: imageUrls, mode, personaFace });
+  // Change it shows once a prompt has been written for this bar and the box still holds a prompt.
+  const showChange = !!convo && (convo.target || "image") === target && typeof prompt === "string" && prompt.trim().length > 0;
   const faceLabel = personaBusy ? `Attaching ${personaBusy}…` : personaFace ? personaFace.name : "Face: none";
 
   return (
@@ -435,6 +571,34 @@ export default function PromptWriterBar({
         </div>
       </div>
 
+      {showChange && (
+        <form
+          className="flex items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onChange();
+          }}
+        >
+          <input
+            type="text"
+            value={changeText}
+            onChange={(e) => setChangeText(e.target.value)}
+            disabled={controlsDisabled || !writer}
+            maxLength={1000}
+            placeholder="Change it… e.g. say what to add, swap or take out"
+            aria-label="Tell the writer what to change in this prompt"
+            className="min-w-0 flex-1 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs text-white/80 placeholder:text-white/30 focus:border-[#22d3ee]/40 focus:outline-none disabled:opacity-50"
+          />
+          <button
+            type="submit"
+            disabled={controlsDisabled || !writer || !changeText.trim()}
+            className={promptControlClassName({ compact: true, className: "text-[#22d3ee] disabled:opacity-50 disabled:cursor-not-allowed" })}
+          >
+            <span className={PROMPT_CONTROL_LABEL_CLASS}>{busy ? "Changing…" : "Change"}</span>
+          </button>
+        </form>
+      )}
+
       {/* R16: everything below the control row scrolls inside a capped height so the panel stays small on a phone. */}
       <div className="flex max-h-[28vh] flex-col gap-1.5 overflow-y-auto custom-scrollbar">
         {mode === "stylist" && (
@@ -445,6 +609,21 @@ export default function PromptWriterBar({
             {personaBusy ? `Attaching ${personaBusy}…` : autoHint(imageUrls.length, personaFace?.name, facePictureFor(personaFace, imageUrls))}
           </p>
         )}
+        {showChange && (
+          <ol className="flex flex-col gap-0.5 text-xs text-white/50" aria-label="What you asked for">
+            <li className="whitespace-pre-wrap">
+              <span className="font-semibold text-white/70">You asked: </span>
+              {convo.brief.trim() ? convo.brief : "(no words, just the pictures)"}
+            </li>
+            {convo.changes.map((c, i) => (
+              <li key={`${i}-${c}`} className="whitespace-pre-wrap">
+                <span className="font-semibold text-white/70">Then: </span>
+                {c}
+              </li>
+            ))}
+          </ol>
+        )}
+        {status?.changed && <p className="text-xs text-[#22d3ee]/80">{status.changed}</p>}
         {autoStale && <p className="text-xs font-semibold text-amber-300">{AUTO_STALE}</p>}
         {loadError && <p className="text-xs text-amber-300/80">{loadError}</p>}
 
@@ -453,10 +632,20 @@ export default function PromptWriterBar({
             <span>
               {held.reason === "check"
                 ? "A written prompt is ready. Check the picture labels and warnings below before using it."
-                : "A written prompt is ready, but your prompt or pictures changed meanwhile."}
+                : held.reason === "pictures"
+                  ? "The change is ready, but it touched the picture references. Check the warning below before using it."
+                  : "A written prompt is ready, but your prompt or pictures changed meanwhile."}
             </span>
-            <button type="button" onClick={() => applyResult(held.result, held.brief, held.urls, held.face)} className="font-semibold text-[#22d3ee] hover:underline">
-              Apply written prompt
+            <button
+              type="button"
+              onClick={() =>
+                held.kind === "change"
+                  ? applyChange(held.result, held.ask, held.before, held.replaceLast)
+                  : applyResult(held.result, held.brief, held.urls, held.face)
+              }
+              className="font-semibold text-[#22d3ee] hover:underline"
+            >
+              {held.kind === "change" ? "Apply change" : "Apply written prompt"}
             </button>
             <button type="button" onClick={() => setHeld(null)} className="text-white/40 hover:text-white/70">
               Dismiss

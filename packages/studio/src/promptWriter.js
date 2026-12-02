@@ -237,3 +237,61 @@ export function withFace(urls, oldFaceUrl, newFaceUrl) {
   const others = (Array.isArray(urls) ? urls : []).filter((u) => u !== oldFaceUrl && u !== newFaceUrl);
   return newFaceUrl ? [newFaceUrl, ...others] : others;
 }
+
+// ---------- "Change it": talk to the writer about a prompt it wrote ----------
+export const CONVO_KEY = 'bof_prompt_writer_convo';
+const MAX_SAVED_CHANGES = 20;
+
+/**
+ * The conversation behind the prompt in the box: what Haris first asked (brief), each change he
+ * asked for since, and the prompt it produced (so a stale record is not shown against a new box).
+ */
+export function loadConvo(storage) {
+  try {
+    const raw = storage?.getItem(CONVO_KEY);
+    const c = raw ? JSON.parse(raw) : null;
+    if (!c || typeof c.brief !== 'string' || typeof c.written !== 'string') return null;
+    const changes = Array.isArray(c.changes) ? c.changes.filter((x) => typeof x === 'string') : [];
+    const target = c.target === 'video' ? 'video' : 'image';
+    return { brief: c.brief, changes: changes.slice(-MAX_SAVED_CHANGES), written: c.written, target };
+  } catch {
+    return null;
+  }
+}
+
+export function saveConvo(storage, convo) {
+  try {
+    if (convo) {
+      storage?.setItem(CONVO_KEY, JSON.stringify({
+        brief: convo.brief, changes: convo.changes.slice(-MAX_SAVED_CHANGES), written: convo.written, target: convo.target || 'image',
+      }));
+    } else storage?.removeItem(CONVO_KEY);
+  } catch {
+    // private mode / quota
+  }
+}
+
+/** The request body for a change: same writer and pictures, plus the prompt as it is now and the ask. */
+export function changeRequestBody({ mode, target, writer, brief, urls, modelName, prompt, ask }) {
+  return {
+    mode,
+    target,
+    writer: writer.id,
+    model: writer.model,
+    brief: brief || '',
+    image_urls: urls,
+    model_name: modelName || '',
+    change: { prompt, ask },
+  };
+}
+
+/** "Now: Hood up, framing her face. (+1 more, 1 line removed)" or null when nothing moved. */
+export function describeChanged(changed) {
+  if (!changed || !Array.isArray(changed.added)) return null;
+  const extra = [];
+  if (changed.more > 0) extra.push(`+${changed.more} more`);
+  if (changed.removed > 0) extra.push(`${changed.removed} line${changed.removed === 1 ? '' : 's'} removed`);
+  if (!changed.added.length && !extra.length) return null;
+  const body = changed.added.length ? changed.added.join(' ') : '(only removals)';
+  return `Now: ${body}${extra.length ? ` (${extra.join(', ')})` : ''}`;
+}
