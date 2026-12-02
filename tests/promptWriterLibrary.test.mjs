@@ -112,9 +112,6 @@ const rejects = (req, re) => assert.rejects(writePrompt(req, mkDeps()), (e) => e
 
 test('validation: bad face_name and room_picture are refused', async () => {
   const base = { mode: 'stylist', target: 'image', brief: 'x', image_urls: urls(3) };
-  await rejects({ ...base, face_name: 'x'.repeat(41) }, /face name/);
-  await rejects({ ...base, face_name: 42 }, /face name/);
-  await rejects({ ...base, face_name: '<>123' }, /usable letters/);
   await rejects({ ...base, room_picture: 0 }, /room picture must be one of/);
   await rejects({ ...base, room_picture: 4 }, /room picture must be one of/);
   await rejects({ ...base, room_picture: 1.5 }, /room picture must be one of/);
@@ -146,4 +143,34 @@ test('Stylist without the new fields still loads two pictures and writes the whi
   const out = await writePrompt({ mode: 'stylist', target: 'image', brief: 'x', image_urls: urls(3), face_picture: 1 }, deps);
   assert.deepEqual(seen.loaded, urls(2));
   assert.ok(out.prompt.includes(SETTING));
+});
+
+test('face_name never blocks a write: too long is cut, no letters falls back to a neutral word', async () => {
+  for (const [name, want] of [['A'.repeat(70), "A".repeat(40) + "'s face"], [42, "the persona's face"], ['<>123', "the persona's face"]]) {
+    const seen = {};
+    const deps = mkDeps({ callClaude: async (r) => { seen.task = r; return { text: ANS('face=1 product=2'), usage: { input_tokens: 1, output_tokens: 1 }, stop: 'end', model: 'claude-opus-5-5' }; } });
+    await writePrompt({ mode: 'stylist', target: 'image', brief: 'x', image_urls: urls(2), face_picture: 1, face_name: name }, deps);
+    assert.ok(seen.task.userText.includes(want), `${String(name).slice(0, 10)} -> ${want}`);
+  }
+});
+
+test('Stylist: face 1, room 2, product 3 -> the product picture is still shown and referenced', async () => {
+  const seen = {};
+  const deps = mkDeps({
+    loadImages: async (u) => { seen.loaded = u; return u.map((_, i) => ({ index: i + 1, mediaType: 'image/png', base64: 'QQ', bytes: 1 })); },
+    callClaude: async (r) => { seen.task = r; return { text: ANS('face=1 product=3'), usage: { input_tokens: 1, output_tokens: 1 }, stop: 'end', model: 'claude-opus-5-5' }; },
+  });
+  const out = await writePrompt({ mode: 'stylist', target: 'image', brief: 'navy jacket', image_urls: urls(3), face_picture: 1, face_name: 'Ann', room_picture: 2 }, deps);
+  assert.deepEqual(seen.loaded, urls(3));
+  assert.match(seen.task.userText, /Picture 3 is the product photo/);
+  assert.match(out.prompt, /@image_3/);
+  assert.match(out.prompt, /room from @image_2/);
+  assert.ok(!(out.warnings || []).some((w) => /Only one picture/.test(w)));
+});
+
+test('Auto with a room: a setting the writer invents cannot override the picked room', () => {
+  const ans = AUTO_ANS.replace('<setting>default</setting>', '<setting>a sunny beach at noon</setting>');
+  const out = assembleAutoPrompt({ tags: parseAutoTags(ans), shown: [1, 2, 3], facePicture: 1, raw: ans, faceName: 'Ann', roomPicture: 3 });
+  assert.match(out.prompt, /Setting: full-length mirror selfie in the room from @image_3;/);
+  assert.ok(!/sunny beach/.test(out.prompt));
 });

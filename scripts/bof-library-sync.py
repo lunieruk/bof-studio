@@ -618,7 +618,12 @@ def swap_dir(src, dest):
     if os.path.exists(dest):
         old = os.path.join(parent, f'.old-{os.path.basename(dest)}-{os.getpid()}')
         os.rename(dest, old)
-    shutil.move(src, dest)
+    try:
+        shutil.move(src, dest)
+    except BaseException:
+        if old and not os.path.exists(dest):
+            os.rename(old, dest)  # put the live folder back before failing
+        raise
     if old:
         shutil.rmtree(old, ignore_errors=True)
 
@@ -664,7 +669,10 @@ class LibraryLock:
             except FileExistsError:
                 try:
                     if time.time() - os.stat(self.path).st_mtime > self.stale:
-                        os.unlink(self.path)
+                        # rename is atomic: only one contender takes over a stale lock; a live lock is never unlinked
+                        aside = f'{self.path}.stale-{os.getpid()}-{time.time_ns()}'
+                        os.rename(self.path, aside)
+                        os.unlink(aside)
                         continue
                 except OSError:
                     continue
@@ -864,6 +872,11 @@ def run_mac(args):
         shutil.rmtree(tmpdir, ignore_errors=True)
         if work:
             subprocess.call(['ssh', host, remote_quote('rm', '-rf', '--', work)])
+        # Never leave a staging folder behind (failed tar, failed server half, Ctrl-C, over budget).
+        # Only a validated .library-staging* sibling of the library is removed; the server half
+        # already removes it after a successful merge, so this is a no-op then.
+        if staging and posixpath.basename(staging.rstrip('/')).startswith(STAGING_PREFIX):
+            subprocess.call(['ssh', host, remote_quote('rm', '-rf', '--', staging)])
 
 
 def run_bof(args):
@@ -896,7 +909,7 @@ def run_bof(args):
         projected = projected_bytes(staging, library)
         log(f'staging {fmt_bytes(tree_bytes(staging))}, library now {fmt_bytes(existing)}, after merge at most {fmt_bytes(projected)}, budget {fmt_bytes(cap)}')
         if projected > cap:
-            sys.exit('Over budget: nothing merged. Staging left in place for inspection.')
+            sys.exit('Over budget: nothing merged.')
         report = new_stats()
         merge(staging, library, False, report)
         log('--- merge')
