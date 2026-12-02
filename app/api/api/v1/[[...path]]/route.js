@@ -43,7 +43,8 @@ export async function POST(request, { params }) {
             }
             return NextResponse.json({ url: await upload(file) });
         }
-        if (path.includes('/')) {
+        // Catalogue keys (wavespeed:vendor/model) legitimately contain a slash.
+        if (path.includes('/') && !/^(vidlab|wavespeed|codex):/.test(path)) {
             return NextResponse.json({ detail: `Not available in BOF Studio: ${path}` }, { status: 404 });
         }
         const payload = await request.json().catch(() => ({}));

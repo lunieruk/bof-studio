@@ -1,0 +1,324 @@
+{
+ "object": "list",
+ "data": [
+  {
+   "id": "vidlab-video-flash",
+   "name": "VidLab 1.5",
+   "maker": "VidLab",
+   "kind": "video",
+   "unit": "per_second",
+   "description": "Fast video generation from a prompt or start frame. Choose Talking Video for a spoken script and optional voice reference from any playable audio or video. One 10-second video in 16:9 or 9:16.",
+   "prices": {
+    "*": 0.04
+   },
+   "params": {
+    "prompt": {
+     "max": 2000
+    },
+    "images": {
+     "max": 1,
+     "file": {
+      "types": [
+       "image/jpeg",
+       "image/png",
+       "image/webp"
+      ],
+      "mb": 20
+     }
+    },
+    "audio": {
+     "file": {
+      "types": [
+       "audio/mpeg",
+       "audio/wav",
+       "audio/mp4",
+       "audio/aac",
+       "audio/ogg",
+       "audio/opus",
+       "audio/flac",
+       "audio/webm",
+       "audio/aiff",
+       "audio/amr",
+       "audio/3gpp",
+       "audio/x-caf",
+       "video/mp4",
+       "video/quicktime",
+       "video/webm",
+       "video/x-matroska",
+       "video/x-msvideo",
+       "video/3gpp",
+       "video/x-m4v"
+      ],
+      "mb": 200
+     }
+    },
+    "text": {
+     "max": 400
+    },
+    "accent": {
+     "max": 80
+    },
+    "aspect_ratio": {
+     "values": [
+      "9:16",
+      "16:9"
+     ]
+    }
+   },
+   "media": {
+    "still": "/open/models/vidlab-video-flash.webp"
+   },
+   "featured": true,
+   "routes": 1,
+   "status": "operational"
+  },
+  {
+   "id": "seedance-2.0",
+   "name": "Seedance 2.0",
+   "maker": "ByteDance",
+   "kind": "video",
+   "unit": "per_second",
+   "description": "ByteDance's multi-shot video model. Holds characters and style across cuts, follows first and last frames, and accepts reference images.",
+   "prices": {
+    "480p": 0.08,
+    "720p": 0.15,
+    "1080p": 0.4,
+    "4k": 0.83
+   },
+   "params": {
+    "resolution": {
+     "values": [
+      "480p",
+      "720p",
+      "1080p",
+      "4k"
+     ]
+    },
+    "prompt": {
+     "required": true
+    },
+    "images": {
+     "max": 9
+    },
+    "end_image": {},
+    "seed": {},
+    "duration": {
+     "min": 4,
+     "max": 15
+    },
+    "aspect_ratio": {
+     "values": [
+      "16:9",
+      "9:16",
+      "1:1"
+     ]
+    }
+   },
+   "media": {
+    "still": "/open/playground/seedance-2.5.webp",
+    "video": "/open/playground/seedance-2.5.mp4"
+   },
+   "featured": false,
+   "save_pct": 15,
+   "offer": {
+    "variant": "480p",
+    "price_usd": 0.08,
+    "market_usd": 0.095,
+    "pct": 15,
+    "checked": "2026-11-02"
+   },
+   "routes": 2,
+   "status": "operational"
+  },
+  {
+   "id": "seedance-2.0-mini",
+   "name": "Seedance 2.0 Mini",
+   "maker": "ByteDance",
+   "kind": "video",
+   "unit": "per_second",
+   "description": "ByteDance's Seedance 2.0 Mini: text to video, image to video, first and last frames and reference to video, up to 720p, with sound.",
+   "prices": {
+    "480p": 0.03,
+    "720p": 0.05
+   },
+   "params": {
+    "resolution": {
+     "values": [
+      "480p",
+      "720p"
+     ]
+    },
+    "prompt": {
+     "required": true
+    },
+    "images": {
+     "max": 9
+    },
+    "end_image": {},
+    "seed": {},
+    "duration": {
+     "min": 4,
+     "max": 15
+    },
+    "aspect_ratio": {
+     "values": [
+      "16:9",
+      "9:16",
+      "1:1"
+     ]
+    }
+   },
+   "media": {
+    "still": "/open/playground/kling-4.webp",
+    "video": "/open/playground/kling-4.mp4"
+   },
+   "featured": false,
+   "save_pct": 58,
+   "offer": {
+    "variant": "480p",
+    "price_usd": 0.03,
+    "market_usd": 0.0721,
+    "pct": 58,
+    "checked": "2026-11-02"
+   },
+   "routes": 1,
+   "status": "operational"
+  },
+  {
+   "id": "kling-3.0-motion-control",
+   "name": "Kling 3.0 Motion Control",
+   "maker": "Kuaishou",
+   "kind": "video",
+   "unit": "per_second",
+   "description": "Kuaishou's Kling 3.0 Motion Control: video to video, up to 1080p.",
+   "prices": {
+    "720p": 0.13,
+    "1080p": 0.17
+   },
+   "params": {
+    "resolution": {
+     "values": [
+      "720p",
+      "1080p"
+     ]
+    },
+    "video": {
+     "required": true
+    },
+    "prompt": {},
+    "images": {
+     "required": true,
+     "max": 1
+    },
+    "duration": {
+     "required": true,
+     "min": 3,
+     "max": 15
+    }
+   },
+   "media": {
+    "still": "/open/models/sync-lipsync-3.webp",
+    "video": "/open/models/sync-lipsync-3.mp4"
+   },
+   "featured": false,
+   "duration_must_cover": [
+    "video"
+   ],
+   "routes": 1,
+   "status": "operational"
+  },
+  {
+   "id": "kling-3.0-omni",
+   "name": "Kling 3.0 Omni",
+   "maker": "Kuaishou",
+   "kind": "video",
+   "unit": "per_second",
+   "description": "Kuaishou's Kling 3.0 Omni: text to video, image to video, first and last frames, reference to video and video to video, up to 1080p, with sound.",
+   "prices": {
+    "720p": 0.09,
+    "720p+audio": 0.12,
+    "720p+video_input": 0.13,
+    "1080p": 0.12,
+    "1080p+audio": 0.14,
+    "1080p+video_input": 0.17
+   },
+   "params": {
+    "resolution": {
+     "values": [
+      "720p",
+      "1080p"
+     ]
+    },
+    "prompt": {
+     "required": true,
+     "max": 3072
+    },
+    "images": {
+     "max": 4
+    },
+    "end_image": {},
+    "video": {},
+    "negative_prompt": {},
+    "generate_audio": {
+     "values": [
+      true,
+      false
+     ]
+    },
+    "duration": {
+     "min": 3,
+     "max": 15
+    },
+    "aspect_ratio": {
+     "values": [
+      "16:9",
+      "9:16",
+      "1:1"
+     ]
+    }
+   },
+   "media": {
+    "still": "/open/models/kling-4-omni.webp",
+    "video": "/open/models/kling-4-omni.mp4"
+   },
+   "featured": false,
+   "video_sets_length": {
+    "extra": "video_refer_type",
+    "is": [
+     "base"
+    ],
+    "absent": true
+   },
+   "limits": [
+    {
+     "when": {
+      "video": [
+       true
+      ]
+     },
+     "then": {
+      "images": {
+       "min": 1
+      }
+     },
+     "message": "A reference video needs at least one reference image with it: a video alone makes a clip as long as the video, not the duration you ask for."
+    },
+    {
+     "when": {
+      "video": [
+       true
+      ]
+     },
+     "then": {
+      "generate_audio": [
+       false
+      ]
+     },
+     "message": "With a reference video this model makes no sound. Set generate_audio to false."
+    }
+   ],
+   "routes": 1,
+   "status": "operational"
+  }
+ ]
+}
