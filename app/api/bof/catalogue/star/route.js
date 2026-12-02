@@ -1,15 +1,14 @@
 import { NextResponse } from 'next/server';
 import { favouriteStore } from '../../../../../lib/bof/catalogue/default.js';
-import { isCrossSite } from '../../../../../lib/bof/prompt-writer/index.js';
+import { guardPost } from '../../../../../lib/bof/request-guard.js';
 
 // POST { key, starred } stars or un-stars a model. Stored on the server so every browser agrees.
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request) {
-    if (isCrossSite(request.headers)) {
-        return NextResponse.json({ detail: 'This request came from another site.' }, { status: 403 });
-    }
+    const blocked = guardPost(request.headers, { json: true });
+    if (blocked) return NextResponse.json({ detail: blocked.detail }, { status: blocked.status });
     let body;
     try {
         body = await request.json();

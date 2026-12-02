@@ -144,14 +144,15 @@ test('default cap is 30 a day', async () => {
   } finally { await s.clean(); }
 });
 
-test('a failed run reports the reason and still removes the temp folder', async () => {
+test('a failed run reports the exit code but never the output from Codex, and still removes the temp folder', async () => {
   const s = await setup({ code: 3, write: false, stderr: 'not signed in' });
   try {
     await s.cx.submit({ requestId: 'bof-f1', prompt: 'x' });
     await s.cx.idle();
     const st = s.cx.status('bof-f1');
     assert.equal(st.state, 'failed');
-    assert.match(st.error, /code 3[\s\S]*not signed in/);
+    assert.match(st.error, /code 3/);
+    assert.doesNotMatch(st.error, /not signed in/, 'Codex output stays in the server log');
     assert.deepEqual(await readdir(s.tmpRoot), []);
   } finally { await s.clean(); }
 });
@@ -239,7 +240,7 @@ test('reference fetch: loopback, private, http, userinfo and look-alike hosts ar
     const bad = [
       'http://127.0.0.1/a.png', 'https://127.0.0.1/a.png', 'https://localhost/a.png', 'http://vidlab.ai/a.png', 'https://169.254.169.254/latest/meta-data',
       'https://example.com/a.png', 'https://evilvidlab.ai/a.png', 'https://vidlab.ai.evil.com/a.png', 'https://user:pw@vidlab.ai/a.png', 'https://vidlab.ai:8443/a.png',
-      'https://notcloudfront.net/a.png', 'file:///etc/passwd', 'ftp://vidlab.ai/a.png',
+      'https://notcloudfront.net/a.png', 'https://d3adwkbyhxyrtq.cloudfront.net/x/a.png', 'file:///etc/passwd', 'ftp://vidlab.ai/a.png',
     ];
     for (const [i, url] of bad.entries()) {
       const id = `bof-x${i}`;
@@ -259,7 +260,7 @@ test('reference fetch: trusted hosts pass, with redirect:error and a timeout sig
   const s = await setup({ fetch: async (u, init) => { seen.push({ u, init }); return okFetch(); }, env: { BOF_CODEX_DAILY_CAP: '99' } });
   try {
     const good = [
-      'https://vidlab.ai/a.png', 'https://cdn.vidlab.ai/a.png', 'https://d3adwkbyhxyrtq.cloudfront.net/x/a.png', 'https://api.wavespeed.ai/a.png', 'https://file.wavespeed.ai/a.png',
+      'https://vidlab.ai/a.png', 'https://cdn.vidlab.ai/a.png', 'https://api.wavespeed.ai/a.png', 'https://file.wavespeed.ai/a.png',
       'https://tempfile.aiquickdraw.com/a.png', 'https://cdn.kie.ai/a.png',
     ];
     for (const [i, url] of good.entries()) {
