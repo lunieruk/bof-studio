@@ -6,8 +6,8 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
 const DIR = '/srv/personas';
 const env = { BOF_PERSONAS_DIR: DIR };
 
-// fake fs: files = { '<abs path>': Buffer|string }
-function fakeFs(files) {
+// fake fs: files = { '<abs path>': Buffer|string }; links = set of paths that are symlinks
+function fakeFs(files, links = new Set()) {
   const get = (p) => {
     if (!(p in files)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     return files[p];
@@ -17,9 +17,22 @@ function fakeFs(files) {
       const v = get(p);
       return enc ? String(v) : Buffer.from(v);
     },
-    stat: async (p) => {
+    lstat: async (p) => {
       const v = get(p);
-      return { isFile: () => true, size: Buffer.from(v).length };
+      return { isFile: () => !links.has(p), size: Buffer.from(v).length };
+    },
+    open: async (p) => {
+      if (links.has(p)) throw Object.assign(new Error('ELOOP'), { code: 'ELOOP' }); // O_NOFOLLOW
+      const data = Buffer.from(get(p));
+      return {
+        stat: async () => ({ isFile: () => true, size: data.length }),
+        read: async (buf, off, len, pos) => {
+          const n = Math.min(len, Math.max(0, data.length - pos));
+          data.copy(buf, off, pos, pos + n);
+          return { bytesRead: n };
+        },
+        close: async () => {},
+      };
     },
   };
 }
@@ -83,4 +96,38 @@ test('readPersonaFace: not an image is 422, oversize is 422, missing file or env
   const gone = fakeFs({ [`${DIR}/personas.json`]: list([{ id: 'ann', name: 'Ann', face: 'ann.jpg' }]) });
   await assert.rejects(readPersonaFace('ann', { env, fs: gone }), (e) => e.status === 404);
   await assert.rejects(readPersonaFace('ann', { env: {}, fs: good() }), (e) => e.status === 404);
+});
+
+test('readPersonaFace: a symlink is refused even when it points at a real image', async () => {
+  const files = {
+    [`${DIR}/personas.json`]: list([{ id: 'ann', name: 'Ann', face: 'ann.jpg' }]),
+    [`${DIR}/ann.jpg`]: JPEG,
+  };
+  await assert.rejects(readPersonaFace('ann', { env, fs: fakeFs(files, new Set([`${DIR}/ann.jpg`])) }), (e) => e.status === 404);
+});
+
+test('readPersonaFace: a file that grew past the limit after the size check is still refused (read capped at MAX+1)', async () => {
+  const bigFiles = {
+    [`${DIR}/personas.json`]: list([{ id: 'ann', name: 'Ann', face: 'ann.jpg' }]),
+    [`${DIR}/ann.jpg`]: Buffer.concat([JPEG, Buffer.alloc(MAX_FACE_BYTES)]),
+  };
+  const f2 = fakeFs(bigFiles); // its handle lies about the size
+  const o2 = f2.open;
+  f2.open = async (p) => ({ ...(await o2(p)), stat: async () => ({ isFile: () => true, size: 10 }) });
+  await assert.rejects(readPersonaFace('ann', { env, fs: f2 }), (e) => e.code === 'too_big');
+});
+
+test('warnings: a broken personas.json or a skipped entry logs a short line with no contents', async () => {
+  const lines = [];
+  const orig = console.warn;
+  console.warn = (m) => lines.push(String(m));
+  try {
+    await listPersonas({ env, fs: fakeFs({ [`${DIR}/personas.json`]: '{nope SECRETCONTENT' }) });
+    await listPersonas({ env, fs: fakeFs({ [`${DIR}/personas.json`]: list([{ id: 'BAD', name: 'x', face: 'a.jpg' }]) }) });
+  } finally {
+    console.warn = orig;
+  }
+  assert.equal(lines.length, 2);
+  assert.ok(lines.every((l) => l.startsWith('[personas] personas:')));
+  assert.ok(!lines.join('').includes('SECRETCONTENT') && !lines.join('').includes('/srv'));
 });

@@ -1017,6 +1017,9 @@ export default function ImageStudio({
   personaFaceRef.current = personaFace;
   const uploadedUrlsRef = useRef([]);
   uploadedUrlsRef.current = uploadedImageUrls;
+  const personaRestoreRef = useRef(null); // { id, name } saved before a reload, re-attached once on mount
+  const promptRef = useRef("");
+  promptRef.current = prompt;
   const [swapImageUrl, setSwapImageUrl] = useState(null);
   const [uploadHistory, setUploadHistory] = useState([]); // persisted reference images history
 
@@ -1093,8 +1096,18 @@ export default function ImageStudio({
         if (data.selectedQuality) setSelectedQuality(data.selectedQuality);
         if (data.selectedEffect) setSelectedEffect(data.selectedEffect);
         if (data.prompt) setPrompt(data.prompt);
-        if (data.uploadedImageUrls) setUploadedImageUrls(data.uploadedImageUrls);
-        if (data.personaFace?.url && data.personaFace?.name) setPersonaFace(data.personaFace);
+        // A saved face URL is never trusted after a reload: drop it from the list and attach the
+        // persona again once (fresh upload), see the restore effect after handlePersonaChange.
+        const savedFace = data.personaFace;
+        const hasSavedFace = savedFace?.id && savedFace?.name;
+        if (data.uploadedImageUrls) {
+          setUploadedImageUrls(
+            hasSavedFace && savedFace.url
+              ? data.uploadedImageUrls.filter((u) => u !== savedFace.url)
+              : data.uploadedImageUrls,
+          );
+        }
+        if (hasSavedFace) personaRestoreRef.current = { id: savedFace.id, name: savedFace.name };
         if (data.uploadHistory) setUploadHistory(data.uploadHistory);
         if (data.batchSize) setBatchSize(data.batchSize);
         if (data.localHistory) setLocalHistory(data.localHistory);
@@ -1119,7 +1132,7 @@ export default function ImageStudio({
           modelParameterValues,
           prompt,
           uploadedImageUrls,
-          personaFace,
+          personaFace: personaFace ? { id: personaFace.id, name: personaFace.name, url: personaFace.url } : null,
           uploadHistory,
           batchSize,
           localHistory,
@@ -1168,13 +1181,18 @@ export default function ImageStudio({
       return;
     }
 
+    // With a persona attached, her face keeps picture 1 and dropped pictures follow it
+    // (one slot of the model's limit is reserved for her).
+    const face = personaFaceRef.current;
+    const uploadLimit = getMaxImagesForI2IModel(editor.model.id);
+    const toUpload = files.slice(0, face ? Math.max(0, uploadLimit - 1) : uploadLimit);
+    if (toUpload.length === 0) {
+      if (face) toast.error(`This model has no room for more pictures besides ${face.name}'s face.`);
+      return;
+    }
+
     setGenerating(true); // Show as generating/busy
     try {
-      const uploadLimit = getMaxImagesForI2IModel(editor.model.id);
-      const toUpload =
-        uploadLimit === 1
-          ? files.slice(0, 1)
-          : files.slice(0, uploadLimit);
       const urls = await Promise.all(
         toUpload.map(async (file) => {
           try {
@@ -1190,7 +1208,7 @@ export default function ImageStudio({
         })
       );
 
-      handleUploadSelect({ urls });
+      handleUploadSelect({ urls: face ? [face.url, ...urls] : urls });
     } catch (err) {
       alert(copy.uploadButton.uploadFailedAlert.replace("{message}", err.message));
     } finally {
@@ -1347,7 +1365,10 @@ export default function ImageStudio({
       }
       setPersonaBusy(persona.name);
       try {
-        const res = await fetch(`/api/bof/personas/${encodeURIComponent(persona.id)}/face`, { cache: "no-store" });
+        const res = await fetch(`/api/bof/personas/${encodeURIComponent(persona.id)}/face`, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(20000),
+        });
         if (!res.ok) {
           let detail = "";
           try { detail = (await res.json())?.detail || ""; } catch {}
@@ -1359,22 +1380,39 @@ export default function ImageStudio({
         const file = new File([blob], `${persona.id}-face.${ext}`, { type });
         const url = await uploadFile(apiKey, file);
         if (pick !== personaPickId.current) return; // a newer pick owns the state
-        const next = withFace(uploadedUrlsRef.current, old?.url, url);
+        const before = uploadedUrlsRef.current;
+        const next = withFace(before, old?.url, url);
         if (!handleUploadSelect({ urls: next })) throw new Error(`Could not attach ${persona.name}'s face to this model.`);
         setPersonaFace({ id: persona.id, name: persona.name, url });
-        setPersonaBusy(null);
+        // Other pictures move down one place when her face is newly added in front of them.
+        const moved = before.some((u) => u !== old?.url) && before[0] !== old?.url;
+        if (moved && promptRef.current.includes("@image_")) {
+          toast(`${persona.name}'s face is now picture 1, so the other picture numbers moved. Press Write prompt again.`);
+        }
       } catch (err) {
         if (pick !== personaPickId.current) return;
-        toast.error(err?.message || `Could not attach ${persona.name}.`);
-        setPersonaBusy(null);
+        const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
+        toast.error(timedOut ? `Loading ${persona.name}'s face took too long. Try again.` : err?.message || `Could not attach ${persona.name}.`);
         dropOld();
+      } finally {
+        // Only the latest pick may clear the busy state; a superseded one must not touch it.
+        if (pick === personaPickId.current) setPersonaBusy(null);
       }
     },
     [apiKey, handleUploadSelect, handleUploadClear],
   );
 
-  // Order guarantee: whenever the list changes (upload, drop, remove, model switch), her face is
-  // moved to index 0 and duplicates removed. If her face is no longer in the list, the badge is
+  // Reload: attach the saved persona again, once per mount (the ref is consumed, so a failure
+  // cannot retry; on failure the picker goes back to None).
+  useEffect(() => {
+    const saved = personaRestoreRef.current;
+    if (!saved) return;
+    personaRestoreRef.current = null;
+    handlePersonaChange(saved);
+  }, [handlePersonaChange]);
+
+  // Order guarantee: whenever the list changes (upload, remove, model switch; a drop keeps her
+  // face in front), her face is moved to index 0 and duplicates removed. If her face is no longer in the list, the badge is
   // cleared (the picker follows back to None) and it is never re-added.
   useEffect(() => {
     if (!personaFace || personaBusy) return;
