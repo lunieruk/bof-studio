@@ -178,6 +178,8 @@ export default function PromptWriterBar({
     [onBusyChange],
   );
 
+  const heldAt = () => ({ prompt: live.current.prompt, urls: live.current.urls.join("\n") });
+
   const updateConvo = useCallback((next) => {
     setConvo(next);
     saveConvo(window.localStorage, next, target);
@@ -268,11 +270,11 @@ export default function PromptWriterBar({
           strip: result.mode === "auto" ? pictureStrip(result.pictures, urls) : null,
         });
         if (shouldHold({ snapshot, current: live.current })) {
-          setHeld({ result, brief, urls, face, reason: "changed" });
+          setHeld({ result, brief, urls, face, reason: "changed", at: heldAt() });
           toast("Your prompt or pictures changed while it was writing. The written prompt is waiting for you.");
         } else if (result.needs_check) {
           // Auto fails closed: any doubt about a label means Haris looks before it goes in the box.
-          setHeld({ result, brief, urls, face, reason: "check" });
+          setHeld({ result, brief, urls, face, reason: "check", at: heldAt() });
         } else {
           applyResult(result, brief, urls, face);
         }
@@ -292,7 +294,7 @@ export default function PromptWriterBar({
   );
 
   const runChange = useCallback(
-    async (ask, before, { replaceLast = false } = {}) => {
+    async (ask, before, { replaceLast = false, expect = null } = {}) => {
       if (!writer) {
         toast.error("No prompt writer is available on this server.");
         return;
@@ -305,9 +307,16 @@ export default function PromptWriterBar({
         toast.error("There is no prompt to change yet. Write one first.");
         return;
       }
+      // Undo/Redo steps assume the box still holds what the writer last put there. If Haris has
+      // typed in it since, refuse rather than answer for a prompt he no longer has.
+      if (expect != null && live.current.prompt !== expect) {
+        toast("You've edited the prompt since. Use Change it to change your edited version.");
+        return;
+      }
       const urls = [...live.current.urls];
       const id = ++requestId.current;
       const snapshot = { prompt: live.current.prompt, urls };
+      const retry = { ask: ask.trim(), before, replaceLast, box: snapshot.prompt };
       setBusyBoth(true);
       setStatus(null);
       setHeld(null);
@@ -322,7 +331,8 @@ export default function PromptWriterBar({
         const label = writers.find((w) => w.id === result.writer && w.model === result.model)?.label || writer.label;
         const changedLine = describeChanged(result.changed);
         const ws = history.current.writeStatus;
-        history.current = { ...history.current, failed: null };
+        // An unchanged answer keeps the change on Redo (another try), never a fall-through to a full rewrite.
+        history.current = { ...history.current, failed: result.unchanged ? retry : null };
         setStatus({
           text: formatStatus(result, label),
           // The change's own warnings first, then the write's (picture labels and checks stay visible).
@@ -333,20 +343,23 @@ export default function PromptWriterBar({
           changed: result.unchanged ? "The writer made no change. Try saying it another way." : changedLine,
         });
         // Nothing changed: no Undo step, no "Then:" line.
-        if (result.unchanged) return;
+        if (result.unchanged) {
+          setCanRedo(true);
+          return;
+        }
         // Redo of a change restores the prompt it started from first, so compare against that.
         if (shouldHold({ snapshot, current: live.current })) {
-          setHeld({ kind: "change", result, ask: ask.trim(), before, replaceLast, reason: "changed" });
+          setHeld({ kind: "change", result, ask: ask.trim(), before, replaceLast, reason: "changed", at: heldAt() });
           toast("Your prompt or pictures changed while it was writing. The changed prompt is waiting for you.");
         } else if (result.needs_check) {
-          setHeld({ kind: "change", result, ask: ask.trim(), before, replaceLast, reason: "pictures" });
+          setHeld({ kind: "change", result, ask: ask.trim(), before, replaceLast, reason: "pictures", at: heldAt() });
         } else {
           applyChange(result, ask.trim(), before, replaceLast);
         }
       } catch (err) {
         if (id !== requestId.current) return;
         // Redo (or Change again) retries exactly this change; the box is never touched by a failure.
-        history.current = { ...history.current, failed: { ask: ask.trim(), before, replaceLast } };
+        history.current = { ...history.current, failed: retry };
         setCanRedo(true);
         if (err.code === "bad_format") console.warn("Prompt writer returned an unusable format. Raw answer:", err.raw);
         toast.error(err.message);
@@ -359,6 +372,20 @@ export default function PromptWriterBar({
 
   const onChange = () => runChange(changeText, live.current.prompt);
 
+  // A held result goes in only over the box it was held against; if Haris edited again meanwhile,
+  // say so and ask for one more press, so a later hand edit is never replaced unseen.
+  const onApplyHeld = () => {
+    if (!held) return;
+    const now = heldAt();
+    if (held.at && (held.at.prompt !== now.prompt || held.at.urls !== now.urls)) {
+      setHeld({ ...held, reason: "changed", at: now });
+      toast("Your prompt or pictures changed again since this was ready. Press Apply once more to replace them.");
+      return;
+    }
+    if (held.kind === "change") applyChange(held.result, held.ask, held.before, held.replaceLast);
+    else applyResult(held.result, held.brief, held.urls, held.face);
+  };
+
   const onWrite = () => {
     const text = live.current.prompt;
     if (mode !== "write" && isAlreadyWritten(text, history.current.written)) {
@@ -370,7 +397,11 @@ export default function PromptWriterBar({
   const onUndo = () => {
     const h = history.current;
     if (h.steps.length) {
-      // Step back one change: the box gets the prompt as it was before it.
+      // Step back one change: the box gets the prompt as it was before it. Never over a hand edit.
+      if (live.current.prompt !== h.written) {
+        toast("You've edited the prompt by hand, so Undo would lose that. Use Change it, or clear your edit first.");
+        return;
+      }
       const last = h.steps[h.steps.length - 1];
       history.current = { ...h, steps: h.steps.slice(0, -1), written: last.before, undone: last, failed: null };
       setConvo((c) => {
@@ -383,7 +414,7 @@ export default function PromptWriterBar({
       setHeld(null);
       setStatus(null);
       setChangeText(last.ask);
-      setCanUndo(true);
+      setCanUndo(h.steps.length > 1 || h.brief != null);
       setCanRedo(true);
       requestAnimationFrame(() => textareaRef?.current?.focus());
       return;
@@ -402,18 +433,18 @@ export default function PromptWriterBar({
     // The box is never touched here: the answer replaces it only when it arrives (and is held
     // behind Apply if the box changed meanwhile), so a failed Redo loses nothing.
     if (h.failed) {
-      runChange(h.failed.ask, h.failed.before, { replaceLast: h.failed.replaceLast });
+      runChange(h.failed.ask, h.failed.before, { replaceLast: h.failed.replaceLast, expect: h.failed.box });
       return;
     }
     // After undoing a change: ask for it again (the box already holds the prompt it starts from).
     if (h.undone) {
-      runChange(h.undone.ask, h.undone.before);
+      runChange(h.undone.ask, h.undone.before, { expect: h.written });
       return;
     }
     // After a change: another take of the latest one, from the prompt it started from.
     if (h.steps.length) {
       const last = h.steps[h.steps.length - 1];
-      runChange(last.ask, last.before, { replaceLast: true });
+      runChange(last.ask, last.before, { replaceLast: true, expect: h.written });
       return;
     }
     if (h.brief == null) return;
@@ -659,11 +690,7 @@ export default function PromptWriterBar({
             </span>
             <button
               type="button"
-              onClick={() =>
-                held.kind === "change"
-                  ? applyChange(held.result, held.ask, held.before, held.replaceLast)
-                  : applyResult(held.result, held.brief, held.urls, held.face)
-              }
+              onClick={onApplyHeld}
               className="font-semibold text-[#22d3ee] hover:underline"
             >
               {held.kind === "change" ? "Apply change" : "Apply written prompt"}

@@ -259,4 +259,8 @@ test('convoMatches: exact or mostly kept counts; an unrelated prompt does not', 
   assert.equal(convoMatches(c, 'A man walks a dog in the park. Sunny.'), false);
   assert.equal(convoMatches(c, ''), false);
   assert.equal(convoMatches(null, 'x'), false);
+  // Codex PW-5: keeping one of two old sentences inside a long new prompt is a new prompt, not this conversation.
+  const two = { written: 'She wears a cream hoodie. Gold hoops.' };
+  assert.equal(convoMatches(two, 'She wears a cream hoodie. A man walks a dog. It is sunny. A red car passes. Rain later.'), false);
+  assert.equal(convoMatches(two, 'She wears a cream hoodie. Silver hoops.'), true);
 });

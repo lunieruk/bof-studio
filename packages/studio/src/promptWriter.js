@@ -303,13 +303,17 @@ const sentencesOf = (text) =>
 
 /**
  * Does the box still hold the prompt this conversation produced (word for word, or hand-edited but
- * keeping at least half its sentences)? If not, the trail is hidden and its brief is never sent.
+ * keeping at least half its sentences AND those kept sentences still making up at least half of the
+ * box)? If not, the trail is hidden and its brief is never sent.
  */
 export function convoMatches(convo, prompt) {
   if (!convo || typeof prompt !== 'string' || !prompt.trim()) return false;
   if (prompt === convo.written) return true;
   const was = sentencesOf(convo.written);
   if (!was.length) return false;
-  const now = new Set(sentencesOf(prompt));
-  return was.filter((x) => now.has(x)).length * 2 >= was.length;
+  const nowList = [...new Set(sentencesOf(prompt))];
+  const now = new Set(nowList);
+  const wasSet = new Set(was);
+  const kept = [...wasSet].filter((x) => now.has(x)).length;
+  return kept * 2 >= wasSet.size && kept * 2 >= nowList.length;
 }
