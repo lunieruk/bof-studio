@@ -132,7 +132,7 @@ When the attached pieces clash under the rulebook, Auto still dresses her in eve
 
 RULED (Haris, 2 Dec 2026): "If I attach pieces at clash auto yes, should put them on her and add a note flagging the class, yeah, that would be good. J just as a comment, but i if I press push then that overrides it." Reason (his, in substance): he wants to know, but his choice of pieces stands.
 
-PROVISIONAL (agent; test: the next Auto eval run labels as well as the 42/42 of 2 Dec): adding the `<clash>` instruction to the Auto prompt is assumed not to change picture labelling.
+MEASURED (2 Dec 2026, `scripts/auto-label-eval.mjs`, shuffled): with the `<clash>` instruction, labelling stayed perfect: 7-picture set 21/21 on claude-sub and 21/21 on Gemini (3 runs each) plus 7/7 on claude-sub after the rewording; 4-picture realistic clash (red coat, burgundy sequin trousers, cream fleece) 8/8 on each, none held. Every clash note after the rewording kept all attached pieces and suggested an unattached tie-in (cream trainers and socks, cream bag, gold metal); before it, notes advised splitting the pieces into separate looks, which went against the ruling, hence the "keep every attached piece" wording.
 
 ## Not proven yet
 
