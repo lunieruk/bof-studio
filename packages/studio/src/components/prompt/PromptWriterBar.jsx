@@ -332,7 +332,9 @@ export default function PromptWriterBar({
         const changedLine = describeChanged(result.changed);
         const ws = history.current.writeStatus;
         // An unchanged answer keeps the change on Redo (another try), never a fall-through to a full rewrite.
-        history.current = { ...history.current, failed: result.unchanged ? retry : null };
+        // The retry stays until a change is actually applied (applyChange clears it): an unchanged
+        // answer, or a held one that is dismissed, leaves Redo on this change, never a full rewrite.
+        history.current = { ...history.current, failed: retry };
         setStatus({
           text: formatStatus(result, label),
           // The change's own warnings first, then the write's (picture labels and checks stay visible).
@@ -378,7 +380,7 @@ export default function PromptWriterBar({
     if (!held) return;
     const now = heldAt();
     if (held.at && (held.at.prompt !== now.prompt || held.at.urls !== now.urls)) {
-      setHeld({ ...held, reason: "changed", at: now });
+      setHeld({ ...held, diverged: true, at: now });
       toast("Your prompt or pictures changed again since this was ready. Press Apply once more to replace them.");
       return;
     }
@@ -448,6 +450,10 @@ export default function PromptWriterBar({
       return;
     }
     if (h.brief == null) return;
+    if (h.written != null && live.current.prompt !== h.written && live.current.prompt !== h.brief) {
+      toast("You've edited the prompt by hand, so Redo would replace it. Use Change it to change your edited version.");
+      return;
+    }
     run(h.brief);
   };
 
@@ -687,6 +693,7 @@ export default function PromptWriterBar({
                 : held.reason === "pictures"
                   ? "The change is ready, but it touched the picture references. Check the warning below before using it."
                   : "A written prompt is ready, but your prompt or pictures changed meanwhile."}
+              {held.diverged ? " Your prompt or pictures changed again since: press Apply once more to replace them." : ""}
             </span>
             <button
               type="button"

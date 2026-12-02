@@ -311,9 +311,13 @@ export function convoMatches(convo, prompt) {
   if (prompt === convo.written) return true;
   const was = sentencesOf(convo.written);
   if (!was.length) return false;
-  const nowList = [...new Set(sentencesOf(prompt))];
-  const now = new Set(nowList);
-  const wasSet = new Set(was);
-  const kept = [...wasSet].filter((x) => now.has(x)).length;
-  return kept * 2 >= wasSet.size && kept * 2 >= nowList.length;
+  // Counted with repeats (a multiset), so repeating a kept sentence cannot pad the match.
+  const now = sentencesOf(prompt);
+  const left = new Map();
+  for (const x of now) left.set(x, (left.get(x) || 0) + 1);
+  let kept = 0;
+  for (const x of was) {
+    if (left.get(x) > 0) { kept++; left.set(x, left.get(x) - 1); }
+  }
+  return kept * 2 >= was.length && kept * 2 >= now.length;
 }

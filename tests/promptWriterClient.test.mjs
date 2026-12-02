@@ -263,4 +263,7 @@ test('convoMatches: exact or mostly kept counts; an unrelated prompt does not', 
   const two = { written: 'She wears a cream hoodie. Gold hoops.' };
   assert.equal(convoMatches(two, 'She wears a cream hoodie. A man walks a dog. It is sunny. A red car passes. Rain later.'), false);
   assert.equal(convoMatches(two, 'She wears a cream hoodie. Silver hoops.'), true);
+  // Codex NEW-1: repeats count, so repeating a kept sentence cannot pad out a mostly new prompt.
+  const rep = { written: 'Keep this. Drop this.' };
+  assert.equal(convoMatches(rep, 'Keep this. Keep this. Keep this. New one. New two. New three.'), false);
 });
