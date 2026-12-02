@@ -82,7 +82,7 @@ export default function RoomPicker({ room, busy = false, disabled = false, onPic
           </button>
         )}
       </div>
-      <span className="text-[10px] leading-tight text-white/35">Room is used by Auto; Stylist room support coming</span>
+      <span className="text-[10px] leading-tight text-white/35">Rooms work in Stylist and Auto (Write is free text)</span>
       {open && (
         <div className="absolute bottom-full left-0 z-30 mb-2 max-h-72 w-72 overflow-y-auto rounded-xl border border-white/10 bg-[#111] p-2 shadow-2xl">
           <div className="grid grid-cols-3 gap-2">

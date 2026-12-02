@@ -30,6 +30,7 @@ import {
   formatStatus,
   fetchPersonas,
   facePictureFor,
+  roomPictureFor,
   AUTO_MODE_LABEL,
   autoPicturesStale,
   loadAutoLabels,
@@ -67,6 +68,7 @@ export default function PromptWriterBar({
   personaFace = null, // { id, name, url } once the studio has attached her face as picture 1
   personaBusy = null, // name being attached right now, or null
   onPersonaChange, // (persona | null) => void; the studio does the uploading
+  roomUrl = null, // the library room's picture link when one is attached (Stylist and Auto use it)
 }) {
   const [prefs, setPrefs] = useState(() => ({ mode: "write", writerKey: null, persona: null }));
   const [personas, setPersonas] = useState([]);
@@ -261,6 +263,8 @@ export default function PromptWriterBar({
           image_urls: urls,
           model_name: modelName || "",
           face_picture: mode !== "write" ? facePictureFor(personaFace, urls) : undefined,
+          face_name: mode !== "write" && personaFace?.name ? personaFace.name : undefined,
+          room_picture: mode !== "write" ? roomPictureFor(roomUrl, urls) : undefined,
         });
         if (id !== requestId.current) return; // a newer request owns the box
         const label = writers.find((w) => w.id === result.writer && w.model === result.model)?.label || writer.label;
@@ -292,7 +296,7 @@ export default function PromptWriterBar({
         if (id === requestId.current) setBusyBoth(false);
       }
     },
-    [writer, mode, target, modelName, writers, applyResult, setBusyBoth, personaFace],
+    [writer, mode, target, modelName, writers, applyResult, setBusyBoth, personaFace, roomUrl],
   );
 
   const runChange = useCallback(

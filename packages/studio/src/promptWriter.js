@@ -222,6 +222,12 @@ export function facePictureFor(personaFace, urls) {
   return personaFace?.url && Array.isArray(urls) && urls[0] === personaFace.url ? 1 : undefined;
 }
 
+/** 1-based position of the library room's picture in the attached list, or undefined when it isn't there. */
+export function roomPictureFor(roomUrl, urls) {
+  const i = roomUrl && Array.isArray(urls) ? urls.indexOf(roomUrl) : -1;
+  return i >= 0 ? i + 1 : undefined;
+}
+
 /**
  * The face always leads: move the face URL to index 0 and drop duplicates of it.
  * Returns { urls, present }; present=false (list unchanged) when the face is no longer in the list.
