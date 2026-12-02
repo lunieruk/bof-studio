@@ -1012,6 +1012,9 @@ export default function ImageStudio({
   // personaBusy = her name while the face is being fetched and uploaded.
   const [personaFace, setPersonaFace] = useState(null);
   const [personaBusy, setPersonaBusy] = useState(null);
+  // The persona Haris chose ({ id, name }). Saved separately from the face URL (which is volatile),
+  // and kept while an attach is in flight; cleared only on None, removing her thumbnail, or a failed attach.
+  const [personaSel, setPersonaSel] = useState(null);
   const personaPickId = useRef(0);
   const personaFaceRef = useRef(null);
   personaFaceRef.current = personaFace;
@@ -1099,15 +1102,19 @@ export default function ImageStudio({
         // A saved face URL is never trusted after a reload: drop it from the list and attach the
         // persona again once (fresh upload), see the restore effect after handlePersonaChange.
         const savedFace = data.personaFace;
-        const hasSavedFace = savedFace?.id && savedFace?.name;
+        const savedSel = data.persona?.id && data.persona?.name ? data.persona : savedFace?.id && savedFace?.name ? savedFace : null;
         if (data.uploadedImageUrls) {
           setUploadedImageUrls(
-            hasSavedFace && savedFace.url
+            savedFace?.url
               ? data.uploadedImageUrls.filter((u) => u !== savedFace.url)
               : data.uploadedImageUrls,
           );
         }
-        if (hasSavedFace) personaRestoreRef.current = { id: savedFace.id, name: savedFace.name };
+        if (savedSel) {
+          const sel = { id: savedSel.id, name: savedSel.name };
+          setPersonaSel(sel);
+          personaRestoreRef.current = sel;
+        }
         if (data.uploadHistory) setUploadHistory(data.uploadHistory);
         if (data.batchSize) setBatchSize(data.batchSize);
         if (data.localHistory) setLocalHistory(data.localHistory);
@@ -1132,6 +1139,7 @@ export default function ImageStudio({
           modelParameterValues,
           prompt,
           uploadedImageUrls,
+          persona: personaSel,
           personaFace: personaFace ? { id: personaFace.id, name: personaFace.name, url: personaFace.url } : null,
           uploadHistory,
           batchSize,
@@ -1154,10 +1162,16 @@ export default function ImageStudio({
     prompt,
     uploadedImageUrls,
     personaFace,
+    personaSel,
     uploadHistory,
     batchSize,
     localHistory,
   ]);
+
+  // At most one toast per change (same id), only when the prompt still names pictures by number.
+  const warnStalePictures = (message = "Pictures changed, so the picture numbers in your prompt may be wrong. Press Write prompt again.") => {
+    if (promptRef.current.includes("@image_")) toast(message, { id: "picture-numbers" });
+  };
 
   const processDroppedImages = async (files) => {
     const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 10MB
@@ -1208,7 +1222,12 @@ export default function ImageStudio({
         })
       );
 
-      handleUploadSelect({ urls: face ? [face.url, ...urls] : urls });
+      // The face may have been removed while the pictures were uploading: only keep it if it is
+      // still the same face that was captured at the start of the drop.
+      const stillFace = face && personaFaceRef.current?.url === face.url;
+      const hadOthers = uploadedUrlsRef.current.some((u) => u !== face?.url);
+      handleUploadSelect({ urls: stillFace ? [face.url, ...urls] : urls });
+      if (stillFace && hadOthers) warnStalePictures();
     } catch (err) {
       alert(copy.uploadButton.uploadFailedAlert.replace("{message}", err.message));
     } finally {
@@ -1347,11 +1366,12 @@ export default function ImageStudio({
   // link can never expire), and put it first in the list through the same path as an upload.
   // None (or a failure) removes her face thumbnail.
   const handlePersonaChange = useCallback(
-    async (persona) => {
+    async (persona, { restoring = false } = {}) => {
       const pick = ++personaPickId.current;
       const old = personaFaceRef.current;
       const dropOld = () => {
         setPersonaFace(null);
+        setPersonaSel(null);
         if (!old) return;
         const before = uploadedUrlsRef.current;
         const rest = before.filter((u) => u !== old.url);
@@ -1361,8 +1381,10 @@ export default function ImageStudio({
       if (!persona) {
         setPersonaBusy(null);
         dropOld();
+        if (old) warnStalePictures();
         return;
       }
+      setPersonaSel({ id: persona.id, name: persona.name });
       setPersonaBusy(persona.name);
       try {
         const res = await fetch(`/api/bof/personas/${encodeURIComponent(persona.id)}/face`, {
@@ -1386,8 +1408,8 @@ export default function ImageStudio({
         setPersonaFace({ id: persona.id, name: persona.name, url });
         // Other pictures move down one place when her face is newly added in front of them.
         const moved = before.some((u) => u !== old?.url) && before[0] !== old?.url;
-        if (moved && promptRef.current.includes("@image_")) {
-          toast(`${persona.name}'s face is now picture 1, so the other picture numbers moved. Press Write prompt again.`);
+        if (moved && !restoring) {
+          warnStalePictures(`${persona.name}'s face is now picture 1, so the other picture numbers moved. Press Write prompt again.`);
         }
       } catch (err) {
         if (pick !== personaPickId.current) return;
@@ -1408,7 +1430,7 @@ export default function ImageStudio({
     const saved = personaRestoreRef.current;
     if (!saved) return;
     personaRestoreRef.current = null;
-    handlePersonaChange(saved);
+    handlePersonaChange(saved, { restoring: true });
   }, [handlePersonaChange]);
 
   // Order guarantee: whenever the list changes (upload, remove, model switch; a drop keeps her
@@ -1419,6 +1441,7 @@ export default function ImageStudio({
     const { urls, present } = faceFirst(uploadedImageUrls, personaFace.url);
     if (!present) {
       setPersonaFace(null);
+      setPersonaSel(null);
       return;
     }
     if (urls.length !== uploadedImageUrls.length || urls.some((u, i) => u !== uploadedImageUrls[i])) {
@@ -1745,6 +1768,7 @@ export default function ImageStudio({
                     type="button"
                     onClick={() => {
                       const next = uploadedImageUrls.filter((_, i) => i !== idx);
+                      if (personaFace && url === personaFace.url) warnStalePictures();
                       setUploadedImageUrls(next);
                       if (next.length === 0) handleUploadClear();
                     }}

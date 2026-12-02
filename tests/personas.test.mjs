@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { listPersonas, readPersonaFace, MAX_FACE_BYTES } from '../lib/bof/personas.js';
+import { listPersonas, readPersonaFace, MAX_FACE_BYTES, MAX_JSON_BYTES } from '../lib/bof/personas.js';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
 const DIR = '/srv/personas';
@@ -130,4 +130,19 @@ test('warnings: a broken personas.json or a skipped entry logs a short line with
   assert.equal(lines.length, 2);
   assert.ok(lines.every((l) => l.startsWith('[personas] personas:')));
   assert.ok(!lines.join('').includes('SECRETCONTENT') && !lines.join('').includes('/srv'));
+});
+
+test('personas.json: a symlink or an over-64KB file gives an empty list and a warning', async () => {
+  const warns = [];
+  const orig = console.warn;
+  console.warn = (m) => warns.push(String(m));
+  try {
+    const json = list([{ id: 'ann', name: 'Ann', face: 'ann.jpg' }]);
+    assert.deepEqual(await listPersonas({ env, fs: fakeFs({ [`${DIR}/personas.json`]: json }, new Set([`${DIR}/personas.json`])) }), []);
+    const big = list([{ id: 'ann', name: 'Ann'.padEnd(MAX_JSON_BYTES, 'x'), face: 'ann.jpg' }]);
+    assert.deepEqual(await listPersonas({ env, fs: fakeFs({ [`${DIR}/personas.json`]: big }) }), []);
+  } finally {
+    console.warn = orig;
+  }
+  assert.equal(warns.length, 2);
 });
