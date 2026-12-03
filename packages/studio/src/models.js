@@ -32824,6 +32824,22 @@ export const getMaxImagesForI2IModel = (modelId) => {
 // ─── Video-to-Video models ────────────────────────────────────────────────────
 export const v2vModels = [
   {
+    "id": "kling-3-omni-transformation",
+    "name": "Kling 3.0 Omni \u2014 copy a clip (night-shift model)",
+    "endpoint": "kling-3-omni-transformation",
+    "family": "kling-omni-copy",
+    "videoField": "video_url",
+    "hasPrompt": true,
+    "promptRequired": true,
+    "inputs": {
+      "resolution": { "name": "resolution", "type": "string", "title": "Resolution", "enum": ["720p", "1080p"], "default": "720p" },
+      "aspect_ratio": { "name": "aspect_ratio", "type": "string", "title": "Aspect Ratio", "enum": ["9:16", "16:9", "1:1"], "default": "9:16" }
+    },
+    "description": "Copy a short clip: her face and body, your product and room, the clip's motion. Add the source clip, pick a persona and write the prompt.",
+    "provider": "kling",
+    "provider_name": "Kling AI"
+  },
+  {
     "id": "video-watermark-remover",
     "name": "AI Video Watermark Remover",
     "endpoint": "video-watermark-remover",
