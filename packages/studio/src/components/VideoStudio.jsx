@@ -103,7 +103,9 @@ import usePromptMenu from "./prompt/usePromptMenu.js";
 import PromptWriterBar from "./prompt/PromptWriterBar.jsx";
 import {
   ATTACH_EVENT, validateAttachDetail, placeFace, placeRoom, appendPicture, personaPicturePath,
+  OMNI_MODEL_ID, emptyOmniState, omniStateFromTemplateAttach, omniProblem, buildOmniParams,
 } from "../libraryAttach.js";
+import OmniCopyPanel from "./OmniCopyPanel.jsx";
 import en from "../messages/en/videoStudio.json";
 import zh from "../messages/zh/videoStudio.json";
 import { resolveCopy } from "../i18nUtils";
@@ -912,6 +914,10 @@ export default function VideoStudio({
   const [prompt, setPrompt] = useState("");
   const [writingPrompt, setWritingPrompt] = useState(false); // the "Write prompt" strip is busy
 
+  // ── Kling 3.0 Omni "copy a clip": source clip, persona element, numbered pictures (OmniCopyPanel) ──
+  const [omni, setOmni] = useState(emptyOmniState);
+  const [omniNotice, setOmniNotice] = useState("");
+
   // ── refs ──
   const containerRef = useRef(null);
   const textareaRef = useRef(null);
@@ -1685,8 +1691,33 @@ export default function VideoStudio({
       toast.error(timedOut ? `Loading "${name}" took too long. Try again.` : err?.message || `Could not attach "${name}".`);
     }
   };
+  // "Use in Studio" on a night-shift template: replace EVERYTHING (pictures, clip, element) with what that
+  // video was made from, so @image_N numbering is exactly the template's and nothing from before leaks in.
+  const templateAttachRef = useRef(null);
+  templateAttachRef.current = (detail) => {
+    const mapped = omniStateFromTemplateAttach(detail);
+    if (!mapped.ok) {
+      toast.error(`Could not open this template in Studio: ${mapped.reason}.`);
+      return;
+    }
+    const variant = videoModelCatalog.variantById.get(OMNI_MODEL_ID);
+    const family = videoModelCatalog.familyByVariantId.get(OMNI_MODEL_ID);
+    if (variant && family) applyUserSelectedVariant(variant, variant.mode, family);
+    setUploadedImageUrls([]);
+    setUploadedEndImageUrl(null);
+    setUploadedVideoUrls([]);
+    setLibraryLabels({ face: null, room: null });
+    setPrompt(mapped.prompt);
+    setOmni(mapped.state);
+    setOmniNotice(mapped.notice);
+    setShowCanvas(false);
+  };
   useEffect(() => {
     const onAttach = (event) => {
+      if (event?.detail?.target === "video" && event.detail.template) {
+        templateAttachRef.current?.(event.detail);
+        return;
+      }
       const checked = validateAttachDetail(event?.detail, "video");
       if (!checked.ok) return;
       attachQueueRef.current = attachQueueRef.current.then(async () => {
@@ -2251,6 +2282,42 @@ export default function VideoStudio({
       toast.error(copy.errors.waitForCurrentUpload);
       return;
     }
+    if (selectedModel === OMNI_MODEL_ID) {
+      // Omni has its own slots and payload; nothing below (reference pictures, aspect ratio, duration) applies.
+      const blocked = omniProblem(omni, prompt);
+      if (blocked) {
+        toast.error(blocked);
+        return;
+      }
+      onGenerationStart?.();
+      setGenerating(true);
+      setGenerateError(null);
+      try {
+        const res = await generateVideo(apiKey, buildOmniParams(omni, prompt));
+        if (!res?.url) throw new Error(copy.errors.noVideoUrlReturned);
+        const entry = {
+          id: res.request_id || res.id || Date.now().toString(),
+          url: res.url,
+          prompt: prompt.trim(),
+          model: OMNI_MODEL_ID,
+          resolution: omni.resolution,
+          timestamp: new Date().toISOString(),
+        };
+        addToLocalHistory(entry);
+        showVideoInCanvas(res.url, OMNI_MODEL_ID);
+        if (onGenerationComplete)
+          onGenerationComplete({ url: res.url, model: OMNI_MODEL_ID, prompt: prompt.trim(), type: "video" });
+      } catch (e) {
+        console.error("[VideoStudio]", e);
+        const errMsg = formatErrorMessage(e, copy.errors.videoGenerationFailed);
+        if (onGenerationError) onGenerationError(errMsg);
+        else toast.error(errMsg);
+      } finally {
+        setGenerating(false);
+        onGenerationEnd?.();
+      }
+      return;
+    }
     const currentModel = getCurrentModel();
     const grouped = getGroupedVideoConfiguration(selectedModel);
     const activeParameterValues = createModelParameterValues(currentModel, modelParameterValues);
@@ -2493,6 +2560,7 @@ export default function VideoStudio({
   }, [
     apiKey,
     copy,
+    omni,
     prompt,
     promptDisabled,
     v2vMode,
@@ -2844,9 +2912,22 @@ export default function VideoStudio({
 
       {/* ── BOTTOM PROMPT BAR ── */}
       <PromptComposer>
+          {selectedModel === OMNI_MODEL_ID && (
+            <div className="max-h-[55vh] overflow-y-auto">
+              <OmniCopyPanel
+                apiKey={apiKey}
+                omni={omni}
+                setOmni={setOmni}
+                notice={omniNotice}
+                setNotice={setOmniNotice}
+                disabled={generating}
+                prompt={prompt}
+              />
+            </div>
+          )}
           <div className="flex flex-col gap-3">
             {/* Inline list of uploaded media files */}
-            <div className="flex items-start gap-2.5 flex-wrap">
+            <div className={selectedModel === OMNI_MODEL_ID ? "hidden" : "flex items-start gap-2.5 flex-wrap"}>
               {selectedWorkflowId ? (
                 <>
                   {workflowMediaSlots.flatMap((slot) => {
@@ -3059,7 +3140,7 @@ export default function VideoStudio({
                 disabled={promptDisabled}
               />
               )}
-              {!promptDisabled && !selectedWorkflowId && (
+              {!promptDisabled && !selectedWorkflowId && selectedModel !== OMNI_MODEL_ID && (
                 <PromptWriterBar
                   target="video"
                   prompt={prompt}

@@ -1,4 +1,5 @@
 import { getModelById, getVideoModelById, getI2IModelById, getI2VModelById, getV2VModelById, getRecastModelById, getLipSyncModelById, getAudioModelById, getMotionControlModelById } from './models.js';
+import { OMNI_MODEL_ID, omniWirePayload } from './libraryAttach.js';
 import {
     buildVideoToolPayload,
     serializeVideoToolOptions,
@@ -151,6 +152,10 @@ export async function decomposeLayers(apiKey, params) {
 }
 
 export async function generateVideo(apiKey, params) {
+    if (params.model === OMNI_MODEL_ID) {
+        // Night-shift "copy a clip" model: forward the clip, the element and the numbered pictures exactly as sent.
+        return submitAndPoll(OMNI_MODEL_ID, omniWirePayload(params), apiKey, params.onRequestId, 900);
+    }
     const modelInfo = getVideoModelById(params.model);
     const endpoint = modelInfo?.endpoint || params.model;
     const mediaCapabilities = getModelMediaCapabilities(modelInfo);

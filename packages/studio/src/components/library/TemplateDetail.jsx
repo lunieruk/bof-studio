@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from 'react';
-import { fetchTemplate, templateFileUrl, verdictTone } from '../../library.js';
+import { fetchTemplate, templateFileUrl, verdictTone, canUseInStudio, sendTemplateAttach } from '../../library.js';
 import { Btn, ErrorBox, Pill, Spinner, useLoad } from './ui.jsx';
 
 function Block({ block }) {
@@ -20,8 +20,9 @@ function Block({ block }) {
   );
 }
 
-// Adding "Use in Studio" later is one handler: pass onUse and it renders a button.
-export default function TemplateDetail({ id, onBack, onUse }) {
+// "Use in Studio" shows only for a night-shift Omni template that has its source clip (library.js canUseInStudio).
+// It loads everything that video was made from into Video Studio and switches to that tab.
+export default function TemplateDetail({ id, onBack }) {
   const { data: t, error, loading, reload } = useLoad(() => fetchTemplate(id), [id]);
   if (loading) return <Spinner />;
   if (error) return <div><div className="p-4"><Btn onClick={onBack}>Back</Btn></div><ErrorBox error={error} onRetry={reload} /></div>;
@@ -40,7 +41,9 @@ export default function TemplateDetail({ id, onBack, onUse }) {
         <span className="text-xs text-white/40">{t.persona} - {t.date}</span>
         {(t.class || t.klass) && <Pill tone={tone}>{t.class || t.klass}</Pill>}
         <div className="flex-1" />
-        {onUse && <Btn tone="primary" onClick={() => onUse(t)}>Use in Studio</Btn>}
+        {canUseInStudio(t) && (
+          <Btn tone="primary" title="Open Video Studio with this video's prompt, her pictures, product, room and the clip it copied" onClick={() => sendTemplateAttach({ id: t.id || id, studio: t.studio })}>Use in Studio</Btn>
+        )}
       </div>
       <div className="grid md:grid-cols-[minmax(0,320px)_1fr] gap-5">
         <div className="space-y-3">
