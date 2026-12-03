@@ -61,11 +61,20 @@ export default function OmniCopyPanel({
   const problem = omniProblem(omni, prompt);
 
   const patch = (next) => setOmni((cur) => ({ ...cur, ...next }));
+  // Late async results must never overwrite newer inputs: each load remembers the epoch (changed by a template
+  // attach) and its own ticket (changed by a newer pick of the same slot), and only applies if both still match.
+  const omniRef = useRef(omni);
+  omniRef.current = omni;
+  const tickets = useRef({ clip: 0, persona: 0 });
+  const begin = (slot) => ({ epoch: omniRef.current?.epoch, t: ++tickets.current[slot], slot });
+  const stillCurrent = (tk) => tk.t === tickets.current[tk.slot] && omniRef.current?.epoch === tk.epoch;
+  const patchIf = (tk, next) => setOmni((cur) => (tk.t === tickets.current[tk.slot] && cur?.epoch === tk.epoch ? { ...cur, ...next } : cur));
 
   // ── Source clip ──
   const chooseClip = (file) => track(() => chooseClipInner(file));
   const chooseClipInner = async (file) => {
     setClipError("");
+    const tk = begin("clip");
     const bad = clipFileProblem(file);
     if (bad) { setClipError(bad); return; }
     const seconds = await readClipSeconds(file);
@@ -74,9 +83,10 @@ export default function OmniCopyPanel({
     setClipProgress?.(0);
     try {
       const res = await uploadClip(file, { onProgress: (v) => setClipProgress?.(v) });
+      if (!stillCurrent(tk)) return;
       const late = clipLengthProblem(res.seconds);
       if (late) { setClipError(late); return; }
-      patch({ clip: { src: res.clip, seconds: res.seconds ?? seconds, name: file.name, from: "upload" } });
+      patchIf(tk, { clip: { src: res.clip, seconds: res.seconds ?? seconds, name: file.name, from: "upload" } });
       setNotice("");
     } catch (e) {
       setClipError(e?.message || "Could not upload the clip.");
@@ -88,10 +98,12 @@ export default function OmniCopyPanel({
   // ── Persona ──
   const choosePersona = (id) => track(() => choosePersonaInner(id));
   const choosePersonaInner = async (id) => {
+    const tk = begin("persona");
     if (!id) { patch({ element: null }); return; }
     setLoadingPersona(true);
     try {
       const data = await fetchPersonaRefs(id);
+      if (!stillCurrent(tk)) return;
       const refs = pickElementRefs(data?.refs);
       if (!refs.length) { toast.error("That persona has no reference pictures yet."); return; }
       const name = elementNameFor(id);
@@ -106,7 +118,7 @@ export default function OmniCopyPanel({
           toast(`Changed @${oldName} to @${name} in your prompt.`);
         }
       }
-      patch({
+      patchIf(tk, {
         element: {
           name,
           description: defaultElementDescription(display),

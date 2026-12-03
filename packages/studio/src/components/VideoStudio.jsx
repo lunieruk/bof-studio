@@ -1728,7 +1728,8 @@ export default function VideoStudio({
     setUploadedVideoUrls([]);
     setLibraryLabels({ face: null, room: null });
     setPrompt(mapped.prompt);
-    setOmni(mapped.state);
+    // A fresh epoch: any persona/clip load started before this template finishes into the void.
+    setOmni({ ...mapped.state, epoch: `${Date.now()}-${Math.random()}` });
     setOmniNotice(mapped.notice);
     setOmniNeedsConfirm(false);
     setOmniSendAnyway(false);

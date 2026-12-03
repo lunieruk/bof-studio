@@ -161,3 +161,17 @@ test('B9-7: newSubmitId uses randomUUID when present, else a v4 UUID from getRan
   assert.notEqual(real, att.newSubmitId({ getRandomValues: (a) => globalThis.crypto.getRandomValues(a) }));
   assert.throws(() => att.newSubmitId({}), /safe request id/);
 });
+
+test('R3: a kie "success" with no usable result link keeps the job record (never treated as done)', async () => {
+  const id = `bof-${uuid(12)}`;
+  write(id, { state: 'submitted', provider: 'kie', endpoint: 'kling-3-omni-transformation', taskId: 'task_empty', createdAt: new Date().toISOString() });
+  globalThis.__bofStudioJobs?.clear();
+  for (const resultJson of ['{"resultUrls":[]}', 'not json', '{"resultUrls":["http://insecure/x.mp4"]}', undefined]) {
+    globalThis.fetch = reply(200, { code: 200, data: { state: 'success', resultJson } });
+    await sweepJobs();
+  }
+  assert.ok(existsSync(jobFile(id)), 'record kept');
+  const rec = JSON.parse(readFileSync(jobFile(id), 'utf8'));
+  assert.equal(rec.state, 'submitted');
+  assert.equal(rec.errorCount, 4);
+});
