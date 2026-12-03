@@ -126,6 +126,7 @@ const IMAGE_FAMILY_NAMES = {
 };
 
 const VIDEO_FAMILY_ALIASES = {
+  "kling-3-omni-transformation": "kling-omni-copy",
   "ai-video-upscaler-pro": "ai-video-upscaler",
   "hunyuan-fast-text-to-video": "hunyuan",
   "hunyuan-image-to-video": "hunyuan",
@@ -137,6 +138,7 @@ const VIDEO_FAMILY_ALIASES = {
 };
 
 const VIDEO_FAMILY_NAMES = {
+  "kling-omni-copy": "Kling 3.0 Omni \u2014 copy a clip (night-shift model)",
   "ai-video-upscaler": "AI Video Upscaler",
   hunyuan: "Hunyuan",
   "minimax-h3-max": "MiniMax H3 Max",

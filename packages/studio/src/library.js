@@ -1,6 +1,8 @@
 // Client helpers for the Studio library (personas' reference pictures, rooms, templates).
 // Pure helpers are unit-tested in tests/libraryClient.test.mjs; fetchers use the same-origin API.
 
+import { OMNI_MODEL_ID, clipContentType } from './libraryAttach.js';
+
 const API = '/api/bof';
 
 export const LIBRARY_ATTACH_EVENT = 'bof:library-attach';
@@ -147,6 +149,64 @@ export function sendAttach(detail) {
   window.dispatchEvent(new CustomEvent(LIBRARY_ATTACH_EVENT, { detail }));
   window.dispatchEvent(new CustomEvent(SWITCH_TAB_EVENT, { detail: { tab: detail.target } }));
   return true;
+}
+
+/** True when the template can be reopened in Video Studio (Omni model, a source clip, and its pictures all saved in order). */
+export function canUseInStudio(template) {
+  const st = template && template.studio;
+  return Boolean(st && st.model === OMNI_MODEL_ID && typeof st.source === 'string' && st.source && !st.unusable);
+}
+
+/** The plain reason a night-shift template cannot be reopened in Studio (sync marked it), or ''. */
+export function studioUnusableReason(template) {
+  const u = template && template.studio && template.studio.unusable;
+  return typeof u === 'string' ? u : '';
+}
+
+/** Detail for the bof:library-attach event of a template ("Use in Studio"). */
+export function buildTemplateAttachDetail(template) {
+  return { target: 'video', template: { id: template.id, studio: template.studio } };
+}
+
+/** Dispatch the template attach, then switch to the Video tab. No-op outside a browser. */
+export function sendTemplateAttach(template) {
+  if (typeof window === 'undefined' || !canUseInStudio(template)) return false;
+  window.dispatchEvent(new CustomEvent(LIBRARY_ATTACH_EVENT, { detail: buildTemplateAttachDetail(template) }));
+  window.dispatchEvent(new CustomEvent(SWITCH_TAB_EVENT, { detail: { tab: 'video' } }));
+  return true;
+}
+
+/** Pull { clip, seconds, width, height } out of the POST /api/bof/clips answer; throws a plain message when it is off. */
+export function parseClipResponse(body) {
+  const clip = body && typeof body.clip === 'string' ? body.clip : '';
+  if (!/^\/api\/bof\/clips\/[A-Za-z0-9._-]+$/.test(clip)) throw new Error('The server did not accept the clip.');
+  const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  return { clip, seconds: num(body.seconds), width: num(body.width), height: num(body.height) };
+}
+
+/** Upload a clip as a raw body with progress (0..1). Resolves to parseClipResponse's result. Browser only. */
+export function uploadClip(file, { onProgress, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const type = clipContentType(file);
+    if (!type) { reject(new Error('The source clip must be an mp4 or mov file.')); return; }
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API}/clips`);
+    xhr.setRequestHeader('Content-Type', type);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
+    xhr.onerror = () => reject(new Error('Network error while uploading the clip.'));
+    xhr.onabort = () => reject(new Error('Upload cancelled.'));
+    xhr.onload = () => {
+      let body = null;
+      try { body = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(body?.error?.message || `Clip upload failed (${xhr.status}).`));
+        return;
+      }
+      try { resolve(parseClipResponse(body)); } catch (e) { reject(e); }
+    };
+    if (signal) signal.addEventListener('abort', () => xhr.abort(), { once: true });
+    xhr.send(file);
+  });
 }
 
 export function verdictTone(klass) {

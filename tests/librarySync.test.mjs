@@ -10,9 +10,9 @@ import path from 'node:path';
 const SCRIPT = path.resolve('scripts/bof-library-sync.py');
 const haveTools = spawnSync('python3', ['-c', 'import PIL']).status === 0;
 
-function py(code) {
+function py(code, { isolated = true } = {}) {
   const prelude = `import importlib.util, json, os, sys\nspec = importlib.util.spec_from_file_location('sync', ${JSON.stringify(SCRIPT)})\nm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n`;
-  const r = spawnSync('python3', ['-I', '-c', prelude + code], { encoding: 'utf8' });
+  const r = spawnSync('python3', [...(isolated ? ['-I'] : []), '-c', prelude + code], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout);
 }
@@ -176,4 +176,60 @@ test('run_bof refuses a real run with no --staging, and the script quotes remote
   assert.ok(!/f'rm -rf \{staging\}/.test(src), 'no unquoted shell string with staging');
   assert.ok(!/cfg\['staging'\]/.test(src), 'staging never comes from config');
   assert.ok(src.includes("'mktemp -d '"), 'staging made by remote mktemp -d');
+});
+
+test('dance slot: source clip hard-linked, element + pictures mapped in the job order, missing element flagged, other dates only on a SHA-256 match', { skip: !haveTools }, () => {
+  const out = py(`
+import tempfile, hashlib, collections
+from PIL import Image
+t = tempfile.mkdtemp()
+batches = os.path.join(t, 'batches')
+def png(p, color):
+    os.makedirs(os.path.dirname(p), exist_ok=True); Image.new('RGB', (64, 64), color).save(p)
+def sha(p): return hashlib.sha256(open(p, 'rb').read()).hexdigest()
+# element pictures live under 2026-12-02 only; 2026-12-01 has a manifest and empty folders
+for i, n in enumerate(['01-front', '02-side']):
+    png(os.path.join(batches, '2026-12-02', '_elements', 'ann', n + '.png'), (10 * i, 20, 30))
+man = os.path.join(batches, '2026-12-01', '_elements')
+os.makedirs(man, exist_ok=True)
+good = sha(os.path.join(batches, '2026-12-02', '_elements', 'ann', '01-front.png'))
+open(os.path.join(man, 'SHA256.txt'), 'w').write(good + '  ann/01-front.png\\n' + ('0' * 64) + '  ann/02-side.png\\n')
+def slot(date, sid, elem_date):
+    sd = os.path.join(batches, date, 'Ann', sid)
+    png(os.path.join(sd, 'refs', 'scarf.jpg'), (1, 2, 3)); png(os.path.join(sd, 'room', 'ROOM-a.png'), (4, 5, 6)); png(os.path.join(sd, 'refs', 'extra.jpg'), (7, 8, 9))
+    open(os.path.join(sd, 'src.mp4'), 'wb').write(b'0123456789')
+    job = {'video': '/m/' + sid + '/src.mp4', 'resolution': '720p', 'aspect_ratio': '9:16', 'name': 'x',
+           'element': {'name': 'ann', 'description': 'A made-up woman at /Users/me/x https://t.example/a', 'images': ['/m/batches/%s/_elements/ann/01-front.png' % elem_date, '/m/batches/%s/_elements/ann/02-side.png' % elem_date]},
+           'images': ['/m/%s/refs/scarf.jpg' % sid, '/m/%s/room/ROOM-a.png' % sid, '/m/%s/refs/extra.jpg' % sid, '/m/%s/refs/gone.jpg' % sid],
+           'prompt': 'Make @ann dance. @image_1 is the scarf, @image_2 the room.'}
+    json.dump(job, open(os.path.join(sd, 'ann.json'), 'w'))
+    return sd
+m.CTX.update(side='bof', batches=batches, staging=None, cache={})
+res = {}
+for date, sid in (('2026-12-02', 'S01'), ('2026-12-01', 'S02')):
+    sd = slot(date, sid, date)
+    sink = m.DirSink(os.path.join(t, 'out-' + sid)); stats = collections.defaultdict(int)
+    m.build_slot(sd, date, 'Ann', sid, {}, sink, stats, t)
+    tdir = os.path.join(t, 'out-' + sid, 'templates', date, 'ann-' + sid.lower())
+    tpl = json.load(open(os.path.join(tdir, 'template.json')))
+    res[sid] = {'studio': tpl['studio'], 'files': sorted(f['name'] + ':' + f['role'] for f in tpl['files']),
+                'linked': os.stat(os.path.join(tdir, 'source.mp4')).st_ino == os.stat(os.path.join(sd, 'src.mp4')).st_ino, 'stats': dict(stats)}
+print(json.dumps(res))
+`, { isolated: false }); // Pillow may live in the user's site-packages, which -I hides
+  const a = out.S01;
+  assert.equal(a.linked, true);
+  assert.deepEqual(a.studio.element, { name: 'ann', description: 'A made-up woman at', files: ['el-1.jpg', 'el-2.jpg'] });
+  assert.equal(a.studio.model, 'kling-3-omni-transformation');
+  assert.equal(a.studio.source, 'source.mp4');
+  assert.deepEqual(a.studio.pictures, [{ role: 'product', file: 'in-product.jpg', n: 1 }, { role: 'room', file: 'in-room.jpg', n: 2 }, { role: 'product', file: 'in-product-2.jpg', n: 3 }]); // n=4 is unmapped, numbering of the rest is kept
+  assert.ok(a.files.includes('el-1.jpg:ref') && a.files.includes('source.mp4:source'));
+  assert.equal(a.stats.pictures_unmapped, 1);
+  // a picture of the job could not be saved: the template says so rather than silently compacting the numbers
+  assert.match(a.studio.unusable, /Picture 4 .*could not be saved/);
+  assert.equal(a.stats.unusable, 1);
+  assert.equal(a.studio.missing_element, undefined);
+  // 2026-12-01: its manifest matches only the first picture (the second hash is wrong), so one is found and one is not: never a stand-in
+  const b = out.S02;
+  assert.deepEqual(b.studio.element.files, ['el-1.jpg']);
+  assert.equal(b.stats.with_element, 1);
 });

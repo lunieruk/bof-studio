@@ -102,3 +102,22 @@ test('verdictTone', () => {
   assert.equal(L.verdictTone('maybe'), 'warn');
   assert.equal(L.verdictTone(''), 'none');
 });
+
+import { canUseInStudio, buildTemplateAttachDetail, parseClipResponse } from '../packages/studio/src/library.js';
+
+test('canUseInStudio: only Omni templates that carry a source clip', () => {
+  assert.equal(canUseInStudio({ studio: { model: 'kling-3-omni-transformation', source: 'source.mp4' } }), true);
+  assert.equal(canUseInStudio({ studio: { model: 'kling-3-omni-transformation', source: null } }), false);
+  assert.equal(canUseInStudio({ studio: { model: 'seedance', source: 'source.mp4' } }), false);
+  assert.equal(canUseInStudio({}), false);
+  assert.equal(canUseInStudio(null), false);
+});
+
+test('buildTemplateAttachDetail and parseClipResponse', () => {
+  const studio = { model: 'kling-3-omni-transformation', source: 'source.mp4' };
+  assert.deepEqual(buildTemplateAttachDetail({ id: 't1', studio }), { target: 'video', template: { id: 't1', studio } });
+  assert.deepEqual(parseClipResponse({ clip: '/api/bof/clips/abc.mp4', seconds: 5.2, width: 720, height: 1280 }),
+    { clip: '/api/bof/clips/abc.mp4', seconds: 5.2, width: 720, height: 1280 });
+  assert.throws(() => parseClipResponse({ clip: 'https://x.test/a.mp4' }), /did not accept/);
+  assert.throws(() => parseClipResponse(null), /did not accept/);
+});

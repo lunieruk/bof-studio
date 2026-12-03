@@ -103,7 +103,9 @@ import usePromptMenu from "./prompt/usePromptMenu.js";
 import PromptWriterBar from "./prompt/PromptWriterBar.jsx";
 import {
   ATTACH_EVENT, validateAttachDetail, placeFace, placeRoom, appendPicture, personaPicturePath,
+  OMNI_MODEL_ID, emptyOmniState, omniStateFromTemplateAttach, omniProblem, buildOmniParams, omniBusyReason, newSubmitId,
 } from "../libraryAttach.js";
+import OmniCopyPanel from "./OmniCopyPanel.jsx";
 import en from "../messages/en/videoStudio.json";
 import zh from "../messages/zh/videoStudio.json";
 import { resolveCopy } from "../i18nUtils";
@@ -912,6 +914,29 @@ export default function VideoStudio({
   const [prompt, setPrompt] = useState("");
   const [writingPrompt, setWritingPrompt] = useState(false); // the "Write prompt" strip is busy
 
+  // ── Kling 3.0 Omni "copy a clip": source clip, persona element, numbered pictures (OmniCopyPanel) ──
+  const [omni, setOmni] = useState(emptyOmniState);
+  const [omniNotice, setOmniNotice] = useState("");
+  // Uploads live here (not in the panel) so Generate can wait for them; sending guards a double click before React re-renders.
+  const [omniPictureBusy, setOmniPictureBusy] = useState(false);
+  const [omniClipProgress, setOmniClipProgress] = useState(null);
+  const [omniNeedsConfirm, setOmniNeedsConfirm] = useState(false); // kie may already have this video: offer "Send anyway"
+  const [omniSendAnyway, setOmniSendAnyway] = useState(false);
+  const omniSendingRef = useRef(false);
+  // How many clip / persona / picture / template fetches are still running. Generate waits for 0 so it never sends the old state.
+  const [omniPreparing, setOmniPreparing] = useState(0);
+  const omniPreparingRef = useRef(0);
+  const trackOmniPreparing = useCallback(async (fn) => {
+    omniPreparingRef.current += 1;
+    setOmniPreparing((n) => n + 1);
+    try {
+      return await fn();
+    } finally {
+      omniPreparingRef.current -= 1;
+      setOmniPreparing((n) => Math.max(0, n - 1));
+    }
+  }, []);
+
   // ── refs ──
   const containerRef = useRef(null);
   const textareaRef = useRef(null);
@@ -1630,7 +1655,8 @@ export default function VideoStudio({
   libraryLabelsRef.current = libraryLabels;
   const attachQueueRef = useRef(Promise.resolve());
   const attachOneRef = useRef(null);
-  attachOneRef.current = async (pic) => {
+  attachOneRef.current = (pic) => trackOmniPreparing(() => attachOneInner(pic));
+  const attachOneInner = async (pic) => {
     const name = pic.name || pic.role;
     try {
       const res = await fetch(
@@ -1685,13 +1711,44 @@ export default function VideoStudio({
       toast.error(timedOut ? `Loading "${name}" took too long. Try again.` : err?.message || `Could not attach "${name}".`);
     }
   };
+  // "Use in Studio" on a night-shift template: replace EVERYTHING (pictures, clip, element) with what that
+  // video was made from, so @image_N numbering is exactly the template's and nothing from before leaks in.
+  const templateAttachRef = useRef(null);
+  templateAttachRef.current = (detail) => {
+    const mapped = omniStateFromTemplateAttach(detail);
+    if (!mapped.ok) {
+      toast.error(`Could not open this template in Studio: ${String(mapped.reason).replace(/\.$/, "")}.`);
+      return;
+    }
+    const variant = videoModelCatalog.variantById.get(OMNI_MODEL_ID);
+    const family = videoModelCatalog.familyByVariantId.get(OMNI_MODEL_ID);
+    if (variant && family) applyUserSelectedVariant(variant, variant.mode, family);
+    setUploadedImageUrls([]);
+    setUploadedEndImageUrl(null);
+    setUploadedVideoUrls([]);
+    setLibraryLabels({ face: null, room: null });
+    setPrompt(mapped.prompt);
+    // A fresh epoch: any persona/clip load started before this template finishes into the void.
+    setOmni({ ...mapped.state, epoch: `${Date.now()}-${Math.random()}` });
+    setOmniNotice(mapped.notice);
+    setOmniNeedsConfirm(false);
+    setOmniSendAnyway(false);
+    setShowCanvas(false);
+  };
   useEffect(() => {
     const onAttach = (event) => {
+      if (event?.detail?.target === "video" && event.detail.template) {
+        templateAttachRef.current?.(event.detail);
+        return;
+      }
       const checked = validateAttachDetail(event?.detail, "video");
       if (!checked.ok) return;
-      attachQueueRef.current = attachQueueRef.current.then(async () => {
+      // Counted as preparing from the moment it is queued, not only while it runs, so Generate waits for the whole queue.
+      const next = attachQueueRef.current.then(async () => {
         for (const pic of checked.pictures) await attachOneRef.current(pic);
       });
+      attachQueueRef.current = next;
+      void trackOmniPreparing(() => next);
     };
     window.addEventListener(ATTACH_EVENT, onAttach);
     return () => window.removeEventListener(ATTACH_EVENT, onAttach);
@@ -2251,6 +2308,58 @@ export default function VideoStudio({
       toast.error(copy.errors.waitForCurrentUpload);
       return;
     }
+    if (selectedModel === OMNI_MODEL_ID) {
+      // Omni has its own slots and payload; nothing below (reference pictures, aspect ratio, duration) applies.
+      const busy = omniBusyReason({ pictureUploading: omniPictureBusy, clipUploading: omniClipProgress !== null, sending: omniSendingRef.current, preparing: omniPreparingRef.current });
+      if (busy) {
+        toast.error(busy);
+        return;
+      }
+      const blocked = omniProblem(omni, prompt);
+      if (blocked) {
+        toast.error(blocked);
+        return;
+      }
+      omniSendingRef.current = true;
+      onGenerationStart?.();
+      setGenerating(true);
+      setGenerateError(null);
+      setOmniNeedsConfirm(false);
+      // One id per click: if this request is repeated (double click, retry, flaky network) the server answers with the same job and pays once.
+      const submitId = newSubmitId();
+      try {
+        const res = await generateVideo(apiKey, buildOmniParams(omni, prompt, { submitId, forceResend: omniSendAnyway }));
+        setOmniSendAnyway(false);
+        if (!res?.url) throw new Error(copy.errors.noVideoUrlReturned);
+        const entry = {
+          id: res.request_id || res.id || Date.now().toString(),
+          url: res.url,
+          prompt: prompt.trim(),
+          model: OMNI_MODEL_ID,
+          resolution: omni.resolution,
+          timestamp: new Date().toISOString(),
+        };
+        addToLocalHistory(entry);
+        showVideoInCanvas(res.url, OMNI_MODEL_ID);
+        if (onGenerationComplete)
+          onGenerationComplete({ url: res.url, model: OMNI_MODEL_ID, prompt: prompt.trim(), type: "video" });
+      } catch (e) {
+        console.error("[VideoStudio]", e);
+        if (e?.code === "uncertain" || e?.code === "recent_duplicate") {
+          // kie may already be making this video: say so on the panel and make "Send anyway" an explicit choice.
+          setOmniNeedsConfirm(true);
+          setOmniNotice(e.message);
+        }
+        const errMsg = formatErrorMessage(e, copy.errors.videoGenerationFailed);
+        if (onGenerationError) onGenerationError(errMsg);
+        else toast.error(errMsg);
+      } finally {
+        omniSendingRef.current = false;
+        setGenerating(false);
+        onGenerationEnd?.();
+      }
+      return;
+    }
     const currentModel = getCurrentModel();
     const grouped = getGroupedVideoConfiguration(selectedModel);
     const activeParameterValues = createModelParameterValues(currentModel, modelParameterValues);
@@ -2493,6 +2602,7 @@ export default function VideoStudio({
   }, [
     apiKey,
     copy,
+    omni,
     prompt,
     promptDisabled,
     v2vMode,
@@ -2517,6 +2627,10 @@ export default function VideoStudio({
     selectedVeoSource,
     veoContinuation,
     mediaUploading,
+    omniPictureBusy,
+    omniClipProgress,
+    omniPreparing,
+    omniSendAnyway,
     getCurrentModel,
     addToLocalHistory,
     showVideoInCanvas,
@@ -2844,9 +2958,31 @@ export default function VideoStudio({
 
       {/* ── BOTTOM PROMPT BAR ── */}
       <PromptComposer>
+          {selectedModel === OMNI_MODEL_ID && (
+            <div className="max-h-[55vh] overflow-y-auto">
+              <OmniCopyPanel
+                apiKey={apiKey}
+                omni={omni}
+                setOmni={setOmni}
+                notice={omniNotice}
+                setNotice={setOmniNotice}
+                disabled={generating}
+                prompt={prompt}
+                setPrompt={setPrompt}
+                pictureBusy={omniPictureBusy}
+                setPictureBusy={setOmniPictureBusy}
+                track={trackOmniPreparing}
+                clipProgress={omniClipProgress}
+                setClipProgress={setOmniClipProgress}
+                needsConfirm={omniNeedsConfirm}
+                sendAnyway={omniSendAnyway}
+                setSendAnyway={setOmniSendAnyway}
+              />
+            </div>
+          )}
           <div className="flex flex-col gap-3">
             {/* Inline list of uploaded media files */}
-            <div className="flex items-start gap-2.5 flex-wrap">
+            <div className={selectedModel === OMNI_MODEL_ID ? "hidden" : "flex items-start gap-2.5 flex-wrap"}>
               {selectedWorkflowId ? (
                 <>
                   {workflowMediaSlots.flatMap((slot) => {
@@ -3059,7 +3195,7 @@ export default function VideoStudio({
                 disabled={promptDisabled}
               />
               )}
-              {!promptDisabled && !selectedWorkflowId && (
+              {!promptDisabled && !selectedWorkflowId && selectedModel !== OMNI_MODEL_ID && (
                 <PromptWriterBar
                   target="video"
                   prompt={prompt}
@@ -3580,7 +3716,7 @@ export default function VideoStudio({
             {/* Generate button */}
             <PromptAction
               onClick={handleGenerate}
-              disabled={generating || writingPrompt || mediaUploading || (selectedTool?.group === "continueGenerated" && !hasContinuationSource) || (selectedVeoTool && !selectedVeoSource)}
+              disabled={generating || writingPrompt || mediaUploading || (selectedModel === OMNI_MODEL_ID && Boolean(omniBusyReason({ pictureUploading: omniPictureBusy, clipUploading: omniClipProgress !== null, preparing: omniPreparing }))) || (selectedTool?.group === "continueGenerated" && !hasContinuationSource) || (selectedVeoTool && !selectedVeoSource)}
             >
               {generating ? (
                 <>

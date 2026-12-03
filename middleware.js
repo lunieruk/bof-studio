@@ -45,9 +45,13 @@ export function middleware(request) {
 }
 
 // Match all paths for security headers. Exclude Next.js internal paths.
+// /api/bof/clips (the source-clip upload and its GET) is excluded on purpose: Next buffers the body of every request
+// that goes through middleware and cuts it at middlewareClientMaxBodySize (10 MiB), which would truncate a phone clip.
+// A path no matcher covers never touches the body, so that route streams it itself (60 MB cap, counted as it arrives)
+// and sets its own response headers. Nothing else is excluded.
 export const config = {
     matcher: [
-        '/api/:path*',
-        '/((?!_next/static|_next/image|favicon.ico|__nextjs_original-stack-frame).*)',
+        '/api/((?!bof/clips(?:/|$)).*)',
+        '/((?!_next/static|_next/image|favicon.ico|__nextjs_original-stack-frame|api/bof/clips(?:/|$)).*)',
     ],
 };

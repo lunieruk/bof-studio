@@ -31,7 +31,7 @@ const IMAGE_ENDPOINTS = Object.keys(ROUTES).filter((e) => ROUTES[e].kind === 'im
 
 async function capture() {
   const out = {};
-  for (const [endpoint, route] of Object.entries(ROUTES)) {
+  for (const [endpoint, route] of Object.entries(ROUTES).filter(([, r]) => !r.kieOnly)) { // the kie-only Omni route is covered by omni*.test.mjs
     const meta = MODELS[route.vidlab];
     const bodies = [];
     globalThis.fetch = async (url, init = {}) => {
