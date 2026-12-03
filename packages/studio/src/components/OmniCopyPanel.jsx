@@ -36,7 +36,7 @@ function Badge({ children }) {
 
 export default function OmniCopyPanel({
   apiKey, omni, setOmni, notice, setNotice, disabled = false, prompt = "", setPrompt,
-  pictureBusy = false, setPictureBusy, clipProgress = null, setClipProgress,
+  pictureBusy = false, setPictureBusy, track = (fn) => fn(), clipProgress = null, setClipProgress,
   needsConfirm = false, sendAnyway = false, setSendAnyway,
 }) {
   const clipInput = useRef(null);
@@ -63,7 +63,8 @@ export default function OmniCopyPanel({
   const patch = (next) => setOmni((cur) => ({ ...cur, ...next }));
 
   // ── Source clip ──
-  const chooseClip = async (file) => {
+  const chooseClip = (file) => track(() => chooseClipInner(file));
+  const chooseClipInner = async (file) => {
     setClipError("");
     const bad = clipFileProblem(file);
     if (bad) { setClipError(bad); return; }
@@ -85,7 +86,8 @@ export default function OmniCopyPanel({
   };
 
   // ── Persona ──
-  const choosePersona = async (id) => {
+  const choosePersona = (id) => track(() => choosePersonaInner(id));
+  const choosePersonaInner = async (id) => {
     if (!id) { patch({ element: null }); return; }
     setLoadingPersona(true);
     try {
@@ -130,7 +132,8 @@ export default function OmniCopyPanel({
     });
     if (overflow) toast.error(`Kling Omni holds ${MAX_OMNI_PICTURES} pictures.`);
   };
-  const uploadPicture = async (file, role) => {
+  const uploadPicture = (file, role) => track(() => uploadPictureInner(file, role));
+  const uploadPictureInner = async (file, role) => {
     if (!file) return;
     setPictureBusy?.(true);
     try {

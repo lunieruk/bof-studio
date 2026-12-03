@@ -103,7 +103,7 @@ import usePromptMenu from "./prompt/usePromptMenu.js";
 import PromptWriterBar from "./prompt/PromptWriterBar.jsx";
 import {
   ATTACH_EVENT, validateAttachDetail, placeFace, placeRoom, appendPicture, personaPicturePath,
-  OMNI_MODEL_ID, emptyOmniState, omniStateFromTemplateAttach, omniProblem, buildOmniParams, omniBusyReason,
+  OMNI_MODEL_ID, emptyOmniState, omniStateFromTemplateAttach, omniProblem, buildOmniParams, omniBusyReason, newSubmitId,
 } from "../libraryAttach.js";
 import OmniCopyPanel from "./OmniCopyPanel.jsx";
 import en from "../messages/en/videoStudio.json";
@@ -923,6 +923,19 @@ export default function VideoStudio({
   const [omniNeedsConfirm, setOmniNeedsConfirm] = useState(false); // kie may already have this video: offer "Send anyway"
   const [omniSendAnyway, setOmniSendAnyway] = useState(false);
   const omniSendingRef = useRef(false);
+  // How many clip / persona / picture / template fetches are still running. Generate waits for 0 so it never sends the old state.
+  const [omniPreparing, setOmniPreparing] = useState(0);
+  const omniPreparingRef = useRef(0);
+  const trackOmniPreparing = useCallback(async (fn) => {
+    omniPreparingRef.current += 1;
+    setOmniPreparing((n) => n + 1);
+    try {
+      return await fn();
+    } finally {
+      omniPreparingRef.current -= 1;
+      setOmniPreparing((n) => Math.max(0, n - 1));
+    }
+  }, []);
 
   // ── refs ──
   const containerRef = useRef(null);
@@ -1642,7 +1655,8 @@ export default function VideoStudio({
   libraryLabelsRef.current = libraryLabels;
   const attachQueueRef = useRef(Promise.resolve());
   const attachOneRef = useRef(null);
-  attachOneRef.current = async (pic) => {
+  attachOneRef.current = (pic) => trackOmniPreparing(() => attachOneInner(pic));
+  const attachOneInner = async (pic) => {
     const name = pic.name || pic.role;
     try {
       const res = await fetch(
@@ -1728,9 +1742,12 @@ export default function VideoStudio({
       }
       const checked = validateAttachDetail(event?.detail, "video");
       if (!checked.ok) return;
-      attachQueueRef.current = attachQueueRef.current.then(async () => {
+      // Counted as preparing from the moment it is queued, not only while it runs, so Generate waits for the whole queue.
+      const next = attachQueueRef.current.then(async () => {
         for (const pic of checked.pictures) await attachOneRef.current(pic);
       });
+      attachQueueRef.current = next;
+      void trackOmniPreparing(() => next);
     };
     window.addEventListener(ATTACH_EVENT, onAttach);
     return () => window.removeEventListener(ATTACH_EVENT, onAttach);
@@ -2292,7 +2309,7 @@ export default function VideoStudio({
     }
     if (selectedModel === OMNI_MODEL_ID) {
       // Omni has its own slots and payload; nothing below (reference pictures, aspect ratio, duration) applies.
-      const busy = omniBusyReason({ pictureUploading: omniPictureBusy, clipUploading: omniClipProgress !== null, sending: omniSendingRef.current });
+      const busy = omniBusyReason({ pictureUploading: omniPictureBusy, clipUploading: omniClipProgress !== null, sending: omniSendingRef.current, preparing: omniPreparingRef.current });
       if (busy) {
         toast.error(busy);
         return;
@@ -2308,7 +2325,7 @@ export default function VideoStudio({
       setGenerateError(null);
       setOmniNeedsConfirm(false);
       // One id per click: if this request is repeated (double click, retry, flaky network) the server answers with the same job and pays once.
-      const submitId = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(16).padStart(8, "0").slice(-8)}-0000-4000-8000-${Math.random().toString(16).slice(2).padEnd(12, "0").slice(0, 12)}`;
+      const submitId = newSubmitId();
       try {
         const res = await generateVideo(apiKey, buildOmniParams(omni, prompt, { submitId, forceResend: omniSendAnyway }));
         setOmniSendAnyway(false);
@@ -2611,6 +2628,7 @@ export default function VideoStudio({
     mediaUploading,
     omniPictureBusy,
     omniClipProgress,
+    omniPreparing,
     omniSendAnyway,
     getCurrentModel,
     addToLocalHistory,
@@ -2952,6 +2970,7 @@ export default function VideoStudio({
                 setPrompt={setPrompt}
                 pictureBusy={omniPictureBusy}
                 setPictureBusy={setOmniPictureBusy}
+                track={trackOmniPreparing}
                 clipProgress={omniClipProgress}
                 setClipProgress={setOmniClipProgress}
                 needsConfirm={omniNeedsConfirm}
@@ -3696,7 +3715,7 @@ export default function VideoStudio({
             {/* Generate button */}
             <PromptAction
               onClick={handleGenerate}
-              disabled={generating || writingPrompt || mediaUploading || (selectedModel === OMNI_MODEL_ID && Boolean(omniBusyReason({ pictureUploading: omniPictureBusy, clipUploading: omniClipProgress !== null }))) || (selectedTool?.group === "continueGenerated" && !hasContinuationSource) || (selectedVeoTool && !selectedVeoSource)}
+              disabled={generating || writingPrompt || mediaUploading || (selectedModel === OMNI_MODEL_ID && Boolean(omniBusyReason({ pictureUploading: omniPictureBusy, clipUploading: omniClipProgress !== null, preparing: omniPreparing }))) || (selectedTool?.group === "continueGenerated" && !hasContinuationSource) || (selectedVeoTool && !selectedVeoSource)}
             >
               {generating ? (
                 <>

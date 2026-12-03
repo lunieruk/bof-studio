@@ -323,7 +323,10 @@ export function promptSlotProblem(prompt, pictureCount, elementName) {
     const word = m[1];
     if (seen.has(word)) continue;
     seen.add(word);
-    const img = /^image_(\d+)$/.exec(word);
+    if (/^image_/.test(word) && !/^image_([1-9]\d*)$/.test(word)) {
+      return `The prompt names @${word}, but pictures are written exactly @image_1, @image_2 and so on (a plain number, no leading zero). Fix the spelling.`;
+    }
+    const img = /^image_([1-9]\d*)$/.exec(word);
     if (img) {
       const n = Number(img[1]);
       if (n < 1 || n > pictureCount) {
@@ -348,8 +351,9 @@ export function renamePersonaMention(prompt, oldName, newName) {
 }
 
 /** Why Generate must wait while something is still uploading or being sent, or null. Pure so the rule is tested. */
-export function omniBusyReason({ pictureUploading = false, clipUploading = false, sending = false } = {}) {
+export function omniBusyReason({ pictureUploading = false, clipUploading = false, sending = false, preparing = 0 } = {}) {
   if (sending) return "Sending to kie. Wait for it to answer.";
+  if (preparing > 0) return "Still loading your clip, persona or pictures. Wait for it to finish.";
   if (clipUploading) return "The clip is still uploading. Wait for it to finish.";
   if (pictureUploading) return "A picture is still uploading. Wait for it to finish.";
   return null;
@@ -415,4 +419,19 @@ export function omniWirePayload(params) {
   if (typeof p.submit_id === "string" && p.submit_id) out.submit_id = p.submit_id;
   if (p.force_resend === true) out.force_resend = true;
   return out;
+}
+
+/**
+ * A v4 UUID for the per-click submit id. crypto.randomUUID only exists on secure (https / localhost) pages, and the studio is
+ * often opened over plain http, so fall back to crypto.getRandomValues (available everywhere). Never Math.random or the clock:
+ * the id is what stops a repeated request paying twice, so two clicks must never share one.
+ */
+export function newSubmitId(c = globalThis.crypto) {
+  if (typeof c?.randomUUID === "function") return c.randomUUID();
+  if (typeof c?.getRandomValues !== "function") throw new Error("This browser cannot make a safe request id.");
+  const b = c.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
