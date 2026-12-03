@@ -47,6 +47,14 @@ SF_DATALESS = 0x40000000
 PERSONA_FULL, PERSONA_THUMB, PERSONA_Q = 1600, 360, 88
 ROOM_FULL, ROOM_THUMB, ROOM_Q = 2048, 360, 85
 PREVIEW_W, PREVIEW_H = 540, 960
+OMNI_MODEL = 'kling-3-omni-transformation'
+ELEMENT_SIDE, ELEMENT_Q = 1024, 85      # the persona pictures an Omni render copies the face from
+OMNI_PIC_SIDE = 1024                    # product and room pictures of an Omni render
+MAX_SOURCE_BYTES = 40 * 1024 * 1024
+ELEMENT_NAME_RE = re.compile(r'^[a-z][a-z0-9_]{0,23}$')
+ELEMENT_PATH_RE = re.compile(r'/(\d{4}-\d{2}-\d{2}[^/]*)/_elements/([^/]+)/([^/]+)$')
+# Where this half of the sync is running: set by run_mac / run_bof. {'side', 'batches', 'staging', 'cache'}
+CTX = {'side': None, 'batches': None, 'staging': None, 'cache': {}}
 PROMPT_LABELS = ('Product', 'Person', 'Place', 'Light', 'Camera', 'Movement', 'Avoid', 'Voice', 'Delivery', 'Dialogue', 'Script', 'Setting', 'Style')
 SLOT_RE = re.compile(r'^[A-Z]\d{2}$')
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
@@ -133,6 +141,17 @@ class DirSink:
     def __init__(self, root):
         self.root, self.bytes, self.files = root, 0, 0
 
+    def link(self, rel, src):
+        """Put an existing file in place without copying when the disk is the same (hard link), else copy."""
+        dest = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        try:
+            os.link(src, dest)
+        except OSError:
+            shutil.copyfile(src, dest)
+        self.bytes += os.path.getsize(dest)
+        self.files += 1
+
     def add(self, rel, data):
         dest = os.path.join(self.root, rel)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -150,6 +169,11 @@ class CountSink:
     def __init__(self):
         self.bytes, self.files, self.names = 0, 0, set()
 
+    def link(self, rel, src):
+        self.bytes += os.path.getsize(src)
+        self.files += 1
+        self.names.add(rel)
+
     def add(self, rel, data):
         self.bytes += len(data)
         self.files += 1
@@ -163,6 +187,14 @@ class TarSink:
     def __init__(self, fileobj):
         self.tar = tarfile.open(fileobj=fileobj, mode='w|')
         self.bytes, self.files = 0, 0
+
+    def link(self, rel, src):
+        info = self.tar.gettarinfo(src, arcname=rel)
+        info.mode, info.uid, info.gid, info.uname, info.gname = 0o644, 0, 0, '', ''
+        with open(src, 'rb') as f:
+            self.tar.addfile(info, f)
+        self.bytes += info.size
+        self.files += 1
 
     def add(self, rel, data):
         info = tarfile.TarInfo(rel)
@@ -456,6 +488,136 @@ def small_jpeg(path, side, q=80):
         return jpeg_bytes(im, side, q)
 
 
+def find_source_clip(slot_dir, job):
+    """The creator clip this video copied: the job's own video file name if it is in the slot, else src.mp4, else *-src.mp4."""
+    names = []
+    v = job.get('video') if isinstance(job, dict) else None
+    if isinstance(v, str) and v:
+        names.append(os.path.basename(v))
+    names.append('src.mp4')
+    try:
+        names += sorted(f for f in os.listdir(slot_dir) if f.endswith('-src.mp4'))
+    except OSError:
+        pass
+    for n in names:
+        p = os.path.join(slot_dir, n)
+        if n.lower().endswith('.mp4') and os.path.isfile(p) and not os.path.islink(p) and not is_dataless(p):
+            if os.path.getsize(p) <= MAX_SOURCE_BYTES:
+                return p
+    return None
+
+
+def read_manifest(date):
+    """{'persona/file': sha256} from <date>/_elements/SHA256.txt on this machine, or the copy the laptop shipped."""
+    cache = CTX['cache']
+    key = ('manifest', date)
+    if key in cache:
+        return cache[key]
+    out = {}
+    paths = []
+    if CTX.get('batches'):
+        paths.append(os.path.join(CTX['batches'], date, '_elements', 'SHA256.txt'))
+    if CTX.get('staging'):
+        paths.append(os.path.join(CTX['staging'], '_meta', 'elements-manifest', date + '.txt'))
+    for path in paths:
+        if os.path.isfile(path) and not is_dataless(path):
+            for line in open(path, encoding='utf-8', errors='replace'):
+                m = re.match(r'^([0-9a-f]{64})\s+\*?(\S.*?)\s*$', line)
+                if m:
+                    out.setdefault(m.group(2), m.group(1))
+    cache[key] = out
+    return out
+
+
+def verified_original(date, persona, fname):
+    """Path of the original picture a job named, or None. Its own '<date>/_elements/<persona>/<file>' when present; else the
+    same file from another date's folder, only when its SHA-256 equals the one the job's own date recorded (the same bytes,
+    never a look-alike)."""
+    root = CTX.get('batches')
+    if not root:
+        return None
+    own = os.path.join(root, date, '_elements', persona, fname)
+    if os.path.isfile(own) and not is_dataless(own):
+        return own
+    want = read_manifest(date).get(f'{persona}/{fname}')
+    if not want:
+        return None
+    try:
+        dates = sorted(d for d in os.listdir(root) if DATE_RE.match(d[:10]) and d != date)
+    except OSError:
+        return None
+    for d in dates:
+        cand = os.path.join(root, d, '_elements', persona, fname)
+        if os.path.isfile(cand) and not is_dataless(cand) and sha256_file(cand) == want:
+            return cand
+    return None
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def element_jpeg(job_path, fallback_date=None):
+    """JPEG bytes for one persona element picture named in a job file, or None (never a stand-in).
+    The job names a path on the machine that made it; only its '<date>/_elements/<persona>/<file>' tail is used."""
+    m = ELEMENT_PATH_RE.search(str(job_path))
+    if not m:
+        return None
+    date, persona, fname = m.group(1), m.group(2), m.group(3)
+    key = (date, persona, fname)
+    cache = CTX['cache']
+    if key in cache:
+        return cache[key]
+    out = None
+    local = verified_original(date, persona, fname)
+    if local:
+        try:
+            out = small_jpeg(local, ELEMENT_SIDE, ELEMENT_Q)
+        except Exception:
+            out = None
+    if out is None and CTX.get('staging'):
+        shipped = os.path.join(CTX['staging'], '_meta', 'elements', date, persona, os.path.splitext(fname)[0] + '.jpg')
+        if os.path.isfile(shipped):
+            out = open(shipped, 'rb').read()
+    cache[key] = out
+    return out
+
+
+def ship_elements_mac(cfg, sink, stats):
+    """Hand the server what it cannot read itself: the manifests, and every persona element picture this laptop holds
+    (its own, or the same bytes from another date, SHA-256 checked) so the server half can finish templates built there."""
+    root = expand(cfg['batches']['mac'])
+    for date in cfg['batches']['dates']:
+        edir = os.path.join(root, date, '_elements')
+        if not os.path.isdir(edir):
+            continue
+        man = os.path.join(edir, 'SHA256.txt')
+        if os.path.isfile(man) and not is_dataless(man):
+            sink.add(f'_meta/elements-manifest/{date}.txt', open(man, 'rb').read())
+        wanted = set(read_manifest(date))
+        for persona in sorted(os.listdir(edir)):
+            pdir = os.path.join(edir, persona)
+            if persona.startswith('.') or not os.path.isdir(pdir):
+                continue
+            wanted |= {f'{persona}/{f}' for f in os.listdir(pdir)}
+        for item in sorted(wanted):
+            persona, _, f = item.partition('/')
+            if not f or f.startswith('.') or not f.lower().endswith(IMG_EXT):
+                continue
+            p = verified_original(date, persona, f)
+            if not p:
+                continue
+            try:
+                sink.add(f'_meta/elements/{date}/{persona}/{os.path.splitext(f)[0]}.jpg', small_jpeg(p, ELEMENT_SIDE, ELEMENT_Q))
+                stats['elements_shipped'] += 1
+            except Exception:
+                stats['elements_unreadable'] += 1
+
+
 def build_slot(slot_dir, date, persona_dir, slot, tables, sink, stats, tmpdir, estimate_only=False, fallback_json=None):
     """One night-shift slot -> templates/<date>/<persona>-<slot>/... . Returns True when a template was written."""
     pid = persona_dir.lower()
@@ -510,23 +672,80 @@ def build_slot(slot_dir, date, persona_dir, slot, tables, sink, stats, tmpdir, e
         sink.add(f'{tdir}/poster.jpg', b'\0' * 40_000)
         files.append({'name': 'poster.jpg', 'role': 'poster'})
     pictures = []
-    for folder, name, role, side in (('refs', 'in-product.jpg', 'product', 720), ('room', 'in-room.jpg', 'room', 540)):
-        fp = first_image(os.path.join(slot_dir, folder))
-        if fp:
-            put(name, role, small_jpeg(fp, side))
-            pictures.append({'role': role, 'file': name})
+    job_images = prompt_src.get('images') if dance and isinstance(prompt_src.get('images'), list) else None
+    if job_images:
+        # Omni render: the pictures in the job's own order, because @image_N in the prompt counts them in that order.
+        seen_role = {}
+        for n, ip in enumerate(job_images, 1):
+            parts = str(ip).replace('\\', '/').split('/')
+            fp = os.path.join(slot_dir, *parts[-2:]) if len(parts) >= 2 else None
+            if not fp or not os.path.isfile(fp) or os.path.islink(fp) or is_dataless(fp):
+                stats['pictures_unmapped'] += 1
+                continue
+            role = {'refs': 'product', 'room': 'room'}.get(parts[-2], 'image')
+            seen_role[role] = seen_role.get(role, 0) + 1
+            name = f'in-{role}.jpg' if seen_role[role] == 1 else f'in-{role}-{seen_role[role]}.jpg'
+            try:
+                put(name, role, small_jpeg(fp, OMNI_PIC_SIDE))
+            except Exception:
+                stats['pictures_unmapped'] += 1
+                continue
+            pictures.append({'role': role, 'file': name, 'n': n})
+    else:
+        for folder, name, role, side in (('refs', 'in-product.jpg', 'product', 720), ('room', 'in-room.jpg', 'room', 540)):
+            fp = first_image(os.path.join(slot_dir, folder))
+            if fp:
+                put(name, role, small_jpeg(fp, side))
+                pictures.append({'role': role, 'file': name})
     cp = first_image(os.path.join(slot_dir, 'checks'), prefer=r'(?i)sheet|compare|vs')
     if cp:
         put('check.jpg', 'check', small_jpeg(cp, 900))
     credits = read_credits(slot_dir)
     studio_prompt = '\n\n'.join(f"{b['label']}: {b['text']}" if b['label'] not in ('Note',) else b['text'] for b in split_blocks(prompt, dance))
+    studio = {'target': 'video', 'prompt': studio_prompt, 'persona': pid, 'pictures': pictures}
+    if dance and elem:
+        # Everything the render was made from, so one click in Video Studio can make a variation.
+        ename = str(elem.get('name') or '').lower()
+        if not ELEMENT_NAME_RE.match(ename):
+            ename = re.sub(r'[^a-z0-9_]+', '_', pid)[:24] or 'persona'
+            if not ename[0].isalpha():
+                ename = 'p' + ename[:23]
+        efiles = []
+        for ip in (elem.get('images') or [])[:4]:
+            data = element_jpeg(ip, date)
+            if data:
+                name = f'el-{len(efiles) + 1}.jpg'
+                put(name, 'ref', data)
+                efiles.append(name)
+        src = find_source_clip(slot_dir, prompt_src)
+        if src:
+            sink.link(f'{tdir}/source.mp4', src)  # a hard link on the server when the disk is the same, else a copy
+            files.append({'name': 'source.mp4', 'role': 'source'})
+            stats['with_source'] += 1
+        res_v = str(prompt_src.get('resolution') or row.get('res', '')).lower()
+        studio = {
+            'target': 'video', 'model': OMNI_MODEL, 'prompt': scrub(prompt), 'persona': pid,
+            'element': {'name': ename, 'description': scrub(elem.get('description', ''))[:800], 'files': efiles},
+            'pictures': pictures, 'source': 'source.mp4' if src else None,
+            'resolution': res_v if res_v in ('720p', '1080p') else '720p',
+            'aspect_ratio': prompt_src.get('aspect_ratio') if prompt_src.get('aspect_ratio') in ('9:16', '16:9', '1:1') else '9:16',
+        }
+        stats['dance_templates'] += 1
+        if efiles:
+            stats['with_element'] += 1
+            if len(efiles) == 4:
+                stats['with_full_element'] += 1
+        else:
+            studio['element']['missing_element'] = True
+            studio['missing_element'] = True
+            stats['missing_element'] += 1
     tpl = {
         'date': date, 'persona': pid, 'slot': sid, 'vid': vid, 'product': product, 'kind': kind,
         'blocks': split_blocks(prompt, dance),
         'element': {'description': scrub(elem.get('description', '')), 'set': [os.path.basename(i) for i in elem.get('images', [])][:8]},
         'resolution': prompt_src.get('resolution') or row.get('res', ''),
         'credits': credits, 'klass': klass, 'why': why,
-        'studio': {'target': 'video', 'prompt': studio_prompt, 'persona': pid, 'pictures': pictures},
+        'studio': studio,
         'files': files,
     }
     sink.add(f'{tdir}/template.json', json.dumps(tpl, indent=2, ensure_ascii=False).encode())
@@ -845,7 +1064,7 @@ def new_stats():
 
 def print_stats(title, stats, sink):
     log(f'--- {title}')
-    for k in ('personas', 'refs', 'rooms_saved', 'rooms_waiting', 'templates', 'previews', 'dup', 'slot_no_prompt', 'slot_offloaded_stub'):
+    for k in ('personas', 'refs', 'rooms_saved', 'rooms_waiting', 'templates', 'previews', 'dance_templates', 'with_source', 'with_element', 'with_full_element', 'missing_element', 'pictures_unmapped', 'elements_shipped', 'dup', 'slot_no_prompt', 'slot_offloaded_stub'):
         log(f'  {k}: {stats[k]}')
     if stats['skipped_dataless']:
         log(f"  skipped (iCloud files not on disk): {len(stats['skipped_dataless'])}")
@@ -881,8 +1100,10 @@ def run_mac(args):
                 sys.exit('The server returned an unexpected staging folder; nothing was sent.')
             proc = subprocess.Popen(['ssh', host, 'tar -x -C ' + shlex.quote(staging)], stdin=subprocess.PIPE)
             sink = TarSink(proc.stdin)
+        CTX.update(side='mac', batches=expand(cfg['batches']['mac']), staging=None, cache={})
         build_personas(cfg, sink, stats, 'mac')
         build_rooms(cfg, sink, stats, 'mac')
+        ship_elements_mac(cfg, sink, stats)
         build_templates_mac(cfg, sink, stats, tmpdir, estimate_only=args.dry_run)
         sink.close()
         if proc:
@@ -936,6 +1157,7 @@ def run_bof(args):
     tmpdir = tempfile.mkdtemp(prefix='bof-lib-sync-')
     try:
         sink = CountSink() if args.dry_run else DirSink(staging)
+        CTX.update(side='bof', batches=expand(cfg['batches']['bof']), staging=staging, cache={})
         build_personas(cfg, sink, stats, 'bof')
         build_rooms(cfg, sink, stats, 'bof')
         build_templates_bof(cfg, sink, stats, tmpdir, staging, estimate_only=args.dry_run)

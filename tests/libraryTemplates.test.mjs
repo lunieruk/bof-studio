@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { listTemplates, getTemplate, readTemplateFile, parseTemplateId } from '../lib/bof/library/templates.js';
+import { listTemplates, getTemplate, readTemplateFile, parseTemplateId, resolveTemplateFile, cleanStudio } from '../lib/bof/library/templates.js';
 
 const collect = async (r) => (r.body ? Buffer.from(await new Response(r.body).arrayBuffer()) : Buffer.alloc(0));
 const MP4 = Buffer.from('0123456789abcdefghij');
@@ -111,5 +111,39 @@ test('mp4 Range: 206 slices, open-ended and suffix work, 416 on bad or past-the-
     }
     const img = await readTemplateFile(id, 'poster.jpg', { env: s.env, range: 'bytes=0-1' });
     assert.equal(img.status, 200);
+  } finally { s.clean(); }
+});
+
+test('source role: the clip is listed, served with Range, and resolves to a path; studio keeps only whitelisted fields', async () => {
+  const s = setup();
+  try {
+    const id = s.add('2026-12-02', 'ann', 's01', {
+      studio: {
+        target: 'video', model: 'kling-3-omni-transformation', prompt: 'Make @ann dance', persona: 'ann', source: 'source.mp4', resolution: '720p', aspect_ratio: '9:16',
+        element: { name: 'ann', description: 'A made-up woman', files: ['el-1.jpg', '../../etc/passwd', '/srv/x.jpg'], missing_element: false, taskId: 'LEAK' },
+        pictures: [{ role: 'product', file: 'in-product.jpg', n: 1 }, { role: 'weird', file: '/srv/abs.jpg' }],
+        taskId: 'LEAK', absolutePath: '/srv/x', url: 'https://tmp.example/x?token=abc',
+      },
+    }, [{ name: 'preview.mp4', role: 'preview' }, { name: 'poster.jpg', role: 'poster' }, { name: 'source.mp4', role: 'source' }]);
+    writeFileSync(path.join(s.root, 'templates', '2026-12-02', 'ann-s01', 'source.mp4'), MP4);
+    const t = await getTemplate(id, { env: s.env });
+    assert.ok(t.files.some((f) => f.name === 'source.mp4' && f.role === 'source'));
+    assert.deepEqual(t.studio, {
+      target: 'video', model: 'kling-3-omni-transformation', prompt: 'Make @ann dance', persona: 'ann',
+      element: { name: 'ann', description: 'A made-up woman', files: ['el-1.jpg'] },
+      pictures: [{ role: 'product', file: 'in-product.jpg', n: 1 }],
+      source: 'source.mp4', resolution: '720p', aspect_ratio: '9:16',
+    });
+    assert.doesNotMatch(JSON.stringify(t), /LEAK|\/srv|token=/);
+    const r = await readTemplateFile(id, 'source.mp4', { env: s.env, range: 'bytes=2-5' });
+    assert.equal(r.status, 206);
+    assert.equal((await collect(r)).toString(), '2345');
+    const f = await resolveTemplateFile(id, 'source.mp4', { env: s.env });
+    assert.equal(f.size, MP4.length);
+    assert.ok(f.file.endsWith(path.join('ann-s01', 'source.mp4')));
+    await assert.rejects(resolveTemplateFile(id, 'secret.txt', { env: s.env }), (e) => e.status === 404);
+    await assert.rejects(resolveTemplateFile(id, 'source.mp4', { env: s.env, maxBytes: 3 }), (e) => e.status === 422);
+    assert.equal(cleanStudio('x'), undefined);
+    assert.deepEqual(cleanStudio({ source: null, missing_element: true }), { target: 'video', source: null, missing_element: true });
   } finally { s.clean(); }
 });

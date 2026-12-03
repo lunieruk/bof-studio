@@ -45,7 +45,8 @@ const usageLines = () => (existsSync(path.join(dir, 'model-usage.jsonl')) ? read
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('the 16 old ids are all still routed exactly as before', () => {
-  assert.equal(Object.keys(ROUTES).length, 16);
+  assert.equal(Object.keys(ROUTES).filter((k) => !ROUTES[k].kieOnly).length, 16);
+  assert.deepEqual(ROUTES['kling-3-omni-transformation'], { kind: 'video', kie: { model: 'kling-3.0-omni/transformation', shape: 'kie-omni' }, kieOnly: true });
   assert.deepEqual(ROUTES['nano-banana-pro'], { kind: 'image', vidlab: 'nano-banana-pro', kie: { model: 'nano-banana-pro', shape: 'kie-image' } });
   assert.deepEqual(ROUTES['seedance-2-mini-omni-reference'], { kind: 'video', vidlab: 'seedance-2.0-mini', kie: { model: 'bytedance/seedance-2-mini', shape: 'kie-seedance' } });
   assert.equal(ROUTES['seedream-5.5'].vidlab, 'seedream-5.5');
@@ -78,7 +79,7 @@ test('vidlab:<id> runs through the same input builder, with no kie fallback, and
   assert.equal(r.provider, 'vidlab');
   const post = calls.find((c) => c.url.endsWith('/v1/generations') && c.method === 'POST');
   assert.deepEqual(post.body.input, { prompt: 'p', aspect_ratio: '9:16', resolution: '1080p', duration: 5, generate_audio: false, negative_prompt: 'blur' });
-  await sleep(30);
+  await sleep(300); // the usage line is written in the background
   assert.ok(usageLines().some((u) => u.key === 'vidlab:kling-3.0-omni' && u.kind === 'video' && typeof u.ts === 'number'));
   // generic route: a bad ratio is the user's to fix
   await assert.rejects(submit('vidlab:seedream-5.5', { prompt: 'p', aspect_ratio: '7:3' }), (e) => e.status === 400);
@@ -87,7 +88,7 @@ test('vidlab:<id> runs through the same input builder, with no kie fallback, and
 test('old ids log under their VidLab catalogue key', async () => {
   fakeNetwork();
   await submit('seedream-5.5', { prompt: 'p' });
-  await sleep(30);
+  await sleep(300); // the usage line is written in the background
   assert.ok(usageLines().some((u) => u.key === 'vidlab:seedream-5.5' && u.kind === 'image'));
 });
 
@@ -102,7 +103,7 @@ test('wavespeed:<model_id> submits, polls the returned url, and saves the file t
   assert.equal(res.status, 'completed');
   assert.match(res.url, /^\/api\/media\/bof-[0-9a-f-]{36}-0\.mp4$/);
   assert.ok(existsSync(path.join(dir, path.basename(res.url))));
-  await sleep(30);
+  await sleep(300); // the usage line is written in the background
   assert.ok(usageLines().some((u) => u.key === 'wavespeed:wavespeed-ai/scail' && u.kind === 'video'));
 });
 
