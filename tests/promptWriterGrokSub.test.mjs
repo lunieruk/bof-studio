@@ -10,17 +10,22 @@ const LOGIN = JSON.stringify({ 'https://auth.x.ai::id': { key: 'k'.repeat(40), r
 
 function fakeFs(files = {}) {
   const written = {};
+  const removed = [];
   return {
     written,
+    removed,
     readFile: async (p) => {
       if (p.endsWith('/.grok/auth.json') && files.login !== undefined) return files.login;
+      if (p.endsWith('/.grok/config.toml') && files.config !== undefined) return files.config;
       throw new Error('ENOENT');
     },
     mkdir: async () => {},
     writeFile: async (p, d) => {
       written[p] = d;
     },
-    rm: async () => {},
+    rm: async (p) => {
+      removed.push(p);
+    },
   };
 }
 
@@ -54,13 +59,17 @@ const env = { HOME: '/home/haris', PATH: '/usr/bin', XAI_API_KEY: 'paid-key', GR
 const req = { system: 'sys', userText: 'user', images: [{ index: 1, mediaType: 'image/png', base64: 'aGk=' }] };
 const deps = (spawn, fs = fakeFs({ login: LOGIN })) => ({ env, spawn, fs, uuid: () => 'u1', kill: () => {} });
 
-test('deny rules leave only the way down to /tmp/bofgrok-*, and the home folder is denied', () => {
-  const r = readDenyRules('/tmp/bofgrok-u1', 'bofgrok-');
-  for (const want of ['Read(~/**)', 'Read(/[!t]*/**)', 'Read(/tmp?*/**)', 'Read(/.*/**)', 'Read(/tmp/[!b]*)', 'Read(/tmp/bofgrok[!-]*/**)', 'Read(/tmp/.*/**)']) {
+test('deny rules leave only this run own folder: not other runs, not exact prefixes, not ~user', () => {
+  const r = readDenyRules('/tmp/bofgrok-u1');
+  for (const want of [
+    'Read(~/**)', 'Read(~*)', 'Read(~*/**)', 'Read(/[!t]*/**)', 'Read(/tmp?*/**)', 'Read(/.*/**)', 'Read(/t)', 'Read(/tm/**)',
+    'Read(/tmp/[!b]*)', 'Read(/tmp/bofgrok[!-]*/**)', 'Read(/tmp/bofgrok-[!u]*/**)', 'Read(/tmp/bofgrok-u[!1]*/**)',
+    'Read(/tmp/bofgrok-u1?*)', 'Read(/tmp/bofgrok/**)', 'Read(/tmp/bofgrok-u/**)', 'Read(/tmp/.*/**)',
+  ]) {
     assert.ok(r.includes(want), want);
   }
   // Nothing denies the task folder itself.
-  assert.ok(!r.some((x) => x.startsWith('Read(/tmp/bofgrok-')));
+  assert.ok(!r.includes('Read(/tmp/bofgrok-u1)') && !r.includes('Read(/tmp/bofgrok-u1/**)'));
 });
 
 test('args: read_file only, no web, no memory, no subagents, no self-update, every deny rule', () => {
@@ -68,7 +77,9 @@ test('args: read_file only, no web, no memory, no subagents, no self-update, eve
   assert.deepEqual(a.slice(a.indexOf('--tools'), a.indexOf('--tools') + 2), ['--tools', 'read_file']);
   for (const f of ['--disable-web-search', '--no-memory', '--no-subagents', '--no-plan', '--no-auto-update']) assert.ok(a.includes(f), f);
   assert.equal(a[a.indexOf('--output-format') + 1], 'streaming-json');
-  assert.equal(a.filter((x) => x === '--deny').length, readDenyRules('/tmp/bofgrok-u1', 'bofgrok-').length);
+  assert.equal(a.filter((x) => x === '--deny').length, readDenyRules('/tmp/bofgrok-u1').length + 1);
+  assert.equal(a[a.indexOf('--permission-mode') + 1], 'dontAsk');
+  assert.ok(a.includes('MCPTool(*)'));
 });
 
 test('child env: no API key, no GROK_/XAI_ variables, HOME kept for the login', () => {
@@ -76,6 +87,20 @@ test('child env: no API key, no GROK_/XAI_ variables, HOME kept for the login', 
   assert.equal(e.XAI_API_KEY, undefined);
   assert.equal(e.GROK_HOME, undefined);
   assert.equal(e.HOME, '/home/haris');
+  // Claude Code / Cursor setups are never loaded, whatever the server's environment says.
+  assert.equal(grokSubEnv({ ...env, GROK_CLAUDE_RULES_ENABLED: 'true' }).GROK_CLAUDE_RULES_ENABLED, 'false');
+  assert.equal(e.GROK_CURSOR_MCPS_ENABLED, 'false');
+});
+
+test('only the events we use are kept: a multi-MB picture echo is dropped', async () => {
+  const { keepLine } = await import('../lib/bof/prompt-writer/adapters/grokSub.js');
+  assert.equal(keepLine('{"type":"tool_call_update","content":[{"data":"AAAA"}]}'), false);
+  assert.equal(keepLine('{"type":"end","stopReason":"end_turn"}'), true);
+  resetGrokSubState();
+  const huge = ev({ type: 'tool_call_update', content: [{ type: 'image', data: 'A'.repeat(3_000_000) }] });
+  const stream = okStream('<answer>big</answer>').replace(ev({ type: 'tool_call_update', toolCallId: '1', status: 'completed' }), huge);
+  const r = await callGrokSub(req, deps(fakeSpawn({ stdout: stream })));
+  assert.equal(r.text, '<answer>big</answer>');
 });
 
 test('parseStream keeps only the text after the last file read; null without an end line', () => {
@@ -103,6 +128,16 @@ test('a good run: answer text, cached input counted, pictures written into the f
   assert.equal(seen.opts.env.XAI_API_KEY, undefined);
   assert.ok(fs.written['/tmp/bofgrok-u1/picture-1.png']);
   assert.ok(fs.written['/tmp/bofgrok-u1/TASK.md'].includes('picture-1.png'));
+  assert.deepEqual(fs.removed, ['/tmp/bofgrok-u1', '/home/haris/.grok/sessions/%2Ftmp%2Fbofgrok-u1']);
+});
+
+test('a config that names an API key or auth command stops the writer (it would bill elsewhere)', async () => {
+  resetGrokSubState();
+  const fs = fakeFs({ login: LOGIN, config: '[model.grok-4.7]\napi_key = "x"\n' });
+  assert.match(await grokSubUnavailableReason(env, { fs, binExists: () => true }), /bill writes elsewhere/);
+  let spawned = false;
+  await assert.rejects(callGrokSub(req, deps(() => { spawned = true; }, fs)), (e) => e.code === 'writer_unavailable');
+  assert.equal(spawned, false);
 });
 
 test('an answer that echoes the login is refused', async () => {
