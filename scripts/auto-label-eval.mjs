@@ -4,7 +4,7 @@
 // gemini run on plan logins, no per-call charge): run it where the keys live (bof-01), never in CI. Pictures and truth stay outside the repo (it is public).
 //
 // Usage:
-//   node scripts/auto-label-eval.mjs <folder> [--runs 3] [--shuffle] [--writer claude|claude-sub|grok|gemini]
+//   node scripts/auto-label-eval.mjs <folder> [--runs 3] [--shuffle] [--writer claude|claude-sub|grok|grok-sub|gemini]
 //        [--model claude-opus-5-5] [--no-face] [--brief "text"] [--max-usd 2]
 //
 // <folder>/truth.json:
@@ -39,8 +39,8 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LONG_SIDE = 1568;
 const PASSTHROUGH_MAX = 3.5 * 1024 * 1024;
 
-const WRITERS = ['claude', 'claude-sub', 'grok', 'gemini'];
-const PLAN_WRITERS = { gemini: 'Gemini: Antigravity plan, not priced', 'claude-sub': 'Claude Max subscription, not priced' };
+const WRITERS = ['claude', 'claude-sub', 'grok', 'grok-sub', 'gemini'];
+const PLAN_WRITERS = { gemini: 'Gemini: Antigravity plan, not priced', 'claude-sub': 'Claude Max subscription, not priced', 'grok-sub': 'Grok membership, not priced' };
 
 function args(argv) {
   const o = { runs: 3, shuffle: false, writer: 'claude', model: null, face: true, brief: null, maxUsd: 2, folder: null };
@@ -132,6 +132,7 @@ async function main() {
   if (o.writer === 'grok') env.BOF_GROK_ENABLED = '1';
   if (o.writer === 'gemini') env.BOF_GEMINI_ENABLED = '1';
   if (o.writer === 'claude-sub') env.BOF_CLAUDE_SUB_ENABLED = '1';
+  if (o.writer === 'grok-sub') env.BOF_GROK_SUB_ENABLED = '1';
   const logDir = await fs.mkdtemp(path.join(os.tmpdir(), 'auto-eval-'));
   const deps = {
     env,

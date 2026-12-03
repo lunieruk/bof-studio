@@ -371,7 +371,7 @@ test('auto-label-eval accepts --writer claude-sub and refuses an unknown writer 
   const run = (w) => spawnSync(process.execPath, ['scripts/auto-label-eval.mjs', path.join(os.tmpdir(), 'no-such-eval-folder'), '--writer', w], { encoding: 'utf8', env: {} });
   const bad = run('bogus');
   assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /--writer must be one of claude, claude-sub, grok, gemini/);
+  assert.match(bad.stderr, /--writer must be one of claude, claude-sub, grok, grok-sub, gemini/);
   const good = run('claude-sub');
   assert.equal(good.status, 1); // fails later, reading truth.json from the missing folder
   assert.doesNotMatch(good.stderr, /--writer must be/);

@@ -1,0 +1,130 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import {
+  readDenyRules, parseStream, grokSubEnv, grokSubArgs, servedModel, callGrokSub, resetGrokSubState,
+  grokSubSignedOut, grokSubUnavailableReason,
+} from '../lib/bof/prompt-writer/adapters/grokSub.js';
+
+const LOGIN = JSON.stringify({ 'https://auth.x.ai::id': { key: 'k'.repeat(40), refresh_token: 'r'.repeat(40), email: 'x@y.z' } });
+
+function fakeFs(files = {}) {
+  const written = {};
+  return {
+    written,
+    readFile: async (p) => {
+      if (p.endsWith('/.grok/auth.json') && files.login !== undefined) return files.login;
+      throw new Error('ENOENT');
+    },
+    mkdir: async () => {},
+    writeFile: async (p, d) => {
+      written[p] = d;
+    },
+    rm: async () => {},
+  };
+}
+
+function fakeSpawn({ stdout = '', stderr = '', code = 0 } = {}, seen = {}) {
+  return (bin, args, opts) => {
+    Object.assign(seen, { bin, args, opts });
+    const child = new EventEmitter();
+    child.pid = 4242;
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => {};
+    setImmediate(() => {
+      if (stdout) child.stdout.emit('data', stdout);
+      if (stderr) child.stderr.emit('data', stderr);
+      child.emit('close', code);
+    });
+    return child;
+  };
+}
+
+const ev = (o) => JSON.stringify(o);
+const okStream = (answer, model = 'grok-4.7-build') => [
+  ev({ type: 'text', data: "I'll read TASK.md first." }),
+  ev({ type: 'tool_call', toolCallId: '1', toolName: 'read_file' }),
+  ev({ type: 'tool_call_update', toolCallId: '1', status: 'completed' }),
+  ev({ type: 'text', data: answer }),
+  ev({ type: 'end', stopReason: 'end_turn', usage: { input_tokens: 10, cache_read_input_tokens: 90, output_tokens: 5 }, modelUsage: { [model]: {} } }),
+].join('\n');
+
+const env = { HOME: '/home/haris', PATH: '/usr/bin', XAI_API_KEY: 'paid-key', GROK_HOME: '/elsewhere', BOF_GROK_BIN: '/bin/grok' };
+const req = { system: 'sys', userText: 'user', images: [{ index: 1, mediaType: 'image/png', base64: 'aGk=' }] };
+const deps = (spawn, fs = fakeFs({ login: LOGIN })) => ({ env, spawn, fs, uuid: () => 'u1', kill: () => {} });
+
+test('deny rules leave only the way down to /tmp/bofgrok-*, and the home folder is denied', () => {
+  const r = readDenyRules('/tmp/bofgrok-u1', 'bofgrok-');
+  for (const want of ['Read(~/**)', 'Read(/[!t]*/**)', 'Read(/tmp?*/**)', 'Read(/.*/**)', 'Read(/tmp/[!b]*)', 'Read(/tmp/bofgrok[!-]*/**)', 'Read(/tmp/.*/**)']) {
+    assert.ok(r.includes(want), want);
+  }
+  // Nothing denies the task folder itself.
+  assert.ok(!r.some((x) => x.startsWith('Read(/tmp/bofgrok-')));
+});
+
+test('args: read_file only, no web, no memory, no subagents, no self-update, every deny rule', () => {
+  const a = grokSubArgs('grok-4.7', '/tmp/bofgrok-u1');
+  assert.deepEqual(a.slice(a.indexOf('--tools'), a.indexOf('--tools') + 2), ['--tools', 'read_file']);
+  for (const f of ['--disable-web-search', '--no-memory', '--no-subagents', '--no-plan', '--no-auto-update']) assert.ok(a.includes(f), f);
+  assert.equal(a[a.indexOf('--output-format') + 1], 'streaming-json');
+  assert.equal(a.filter((x) => x === '--deny').length, readDenyRules('/tmp/bofgrok-u1', 'bofgrok-').length);
+});
+
+test('child env: no API key, no GROK_/XAI_ variables, HOME kept for the login', () => {
+  const e = grokSubEnv(env);
+  assert.equal(e.XAI_API_KEY, undefined);
+  assert.equal(e.GROK_HOME, undefined);
+  assert.equal(e.HOME, '/home/haris');
+});
+
+test('parseStream keeps only the text after the last file read; null without an end line', () => {
+  const p = parseStream(okStream('<answer>x</answer>'));
+  assert.equal(p.text, '<answer>x</answer>');
+  assert.equal(p.stopReason, 'end_turn');
+  assert.equal(parseStream('not json\n'), null);
+  assert.equal(parseStream(ev({ type: 'error', message: 'boom' })).error, true);
+});
+
+test('servedModel: grok-4.7-build counts as grok-4.7; another model is reported', () => {
+  assert.equal(servedModel({ modelUsage: { 'grok-4.7-build': {} } }, 'grok-4.7'), 'grok-4.7');
+  assert.equal(servedModel({ modelUsage: { 'grok-4.5': {} } }, 'grok-4.7'), 'grok-4.5');
+});
+
+test('a good run: answer text, cached input counted, pictures written into the folder, cwd is the folder', async () => {
+  resetGrokSubState();
+  const seen = {};
+  const fs = fakeFs({ login: LOGIN });
+  const r = await callGrokSub(req, deps(fakeSpawn({ stdout: okStream('<answer>ok</answer>') }, seen), fs));
+  assert.equal(r.text, '<answer>ok</answer>');
+  assert.equal(r.model, 'grok-4.7');
+  assert.equal(r.usage.input_tokens, 100);
+  assert.equal(seen.opts.cwd, '/tmp/bofgrok-u1');
+  assert.equal(seen.opts.env.XAI_API_KEY, undefined);
+  assert.ok(fs.written['/tmp/bofgrok-u1/picture-1.png']);
+  assert.ok(fs.written['/tmp/bofgrok-u1/TASK.md'].includes('picture-1.png'));
+});
+
+test('an answer that echoes the login is refused', async () => {
+  resetGrokSubState();
+  await assert.rejects(callGrokSub(req, deps(fakeSpawn({ stdout: okStream(`here: ${'r'.repeat(40)}`) }))), (e) => e.code === 'provider_error');
+});
+
+test('not signed in: marks the writer unavailable until restart', async () => {
+  resetGrokSubState();
+  await assert.rejects(
+    callGrokSub(req, deps(fakeSpawn({ stderr: 'Error: Not signed in. To authenticate without a browser, run:', code: 1 }))),
+    (e) => e.code === 'writer_unavailable',
+  );
+  assert.equal(grokSubSignedOut(), true);
+  assert.match(await grokSubUnavailableReason(env, { fs: fakeFs({ login: LOGIN }), binExists: () => true }), /expired or been revoked/);
+  resetGrokSubState();
+});
+
+test('no login file or no program: unavailable with a plain reason; a stop other than end_turn is an error', async () => {
+  resetGrokSubState();
+  assert.match(await grokSubUnavailableReason(env, { fs: fakeFs({}), binExists: () => true }), /not signed in/);
+  assert.match(await grokSubUnavailableReason(env, { fs: fakeFs({ login: LOGIN }), binExists: () => false }), /not installed/);
+  const cut = okStream('<answer>half').replace('"end_turn"', '"max_turn_requests"');
+  await assert.rejects(callGrokSub(req, deps(fakeSpawn({ stdout: cut }))), (e) => e.code === 'provider_error');
+});
