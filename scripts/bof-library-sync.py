@@ -672,6 +672,7 @@ def build_slot(slot_dir, date, persona_dir, slot, tables, sink, stats, tmpdir, e
         sink.add(f'{tdir}/poster.jpg', b'\0' * 40_000)
         files.append({'name': 'poster.jpg', 'role': 'poster'})
     pictures = []
+    unmapped_ns = []
     job_images = prompt_src.get('images') if dance and isinstance(prompt_src.get('images'), list) else None
     if job_images:
         # Omni render: the pictures in the job's own order, because @image_N in the prompt counts them in that order.
@@ -681,6 +682,7 @@ def build_slot(slot_dir, date, persona_dir, slot, tables, sink, stats, tmpdir, e
             fp = os.path.join(slot_dir, *parts[-2:]) if len(parts) >= 2 else None
             if not fp or not os.path.isfile(fp) or os.path.islink(fp) or is_dataless(fp):
                 stats['pictures_unmapped'] += 1
+                unmapped_ns.append(n)
                 continue
             role = {'refs': 'product', 'room': 'room'}.get(parts[-2], 'image')
             seen_role[role] = seen_role.get(role, 0) + 1
@@ -689,6 +691,7 @@ def build_slot(slot_dir, date, persona_dir, slot, tables, sink, stats, tmpdir, e
                 put(name, role, small_jpeg(fp, OMNI_PIC_SIDE))
             except Exception:
                 stats['pictures_unmapped'] += 1
+                unmapped_ns.append(n)
                 continue
             pictures.append({'role': role, 'file': name, 'n': n})
     else:
@@ -739,6 +742,13 @@ def build_slot(slot_dir, date, persona_dir, slot, tables, sink, stats, tmpdir, e
             studio['element']['missing_element'] = True
             studio['missing_element'] = True
             stats['missing_element'] += 1
+    if dance and elem and job_images:
+        # @image_N counts the job's pictures in order. A picture we could not save leaves a hole (or shortens the list), and
+        # compacting would point the prompt's numbers at the wrong pictures, so the template says it cannot be reopened.
+        have = [p['n'] for p in pictures]
+        if unmapped_ns or have != list(range(1, len(have) + 1)):
+            studio['unusable'] = ('Picture ' + ', '.join(str(x) for x in unmapped_ns) + ' of this render could not be saved, so @image_N in its prompt would point at the wrong picture.') if unmapped_ns else ('Its pictures are numbered ' + ', '.join(str(x) for x in have) + ', not 1 to ' + str(len(have)) + '.')
+            stats['unusable'] += 1
     tpl = {
         'date': date, 'persona': pid, 'slot': sid, 'vid': vid, 'product': product, 'kind': kind,
         'blocks': split_blocks(prompt, dance),
@@ -1064,7 +1074,7 @@ def new_stats():
 
 def print_stats(title, stats, sink):
     log(f'--- {title}')
-    for k in ('personas', 'refs', 'rooms_saved', 'rooms_waiting', 'templates', 'previews', 'dance_templates', 'with_source', 'with_element', 'with_full_element', 'missing_element', 'pictures_unmapped', 'elements_shipped', 'dup', 'slot_no_prompt', 'slot_offloaded_stub'):
+    for k in ('personas', 'refs', 'rooms_saved', 'rooms_waiting', 'templates', 'previews', 'dance_templates', 'with_source', 'with_element', 'with_full_element', 'missing_element', 'pictures_unmapped', 'unusable', 'elements_shipped', 'dup', 'slot_no_prompt', 'slot_offloaded_stub'):
         log(f'  {k}: {stats[k]}')
     if stats['skipped_dataless']:
         log(f"  skipped (iCloud files not on disk): {len(stats['skipped_dataless'])}")

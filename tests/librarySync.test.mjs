@@ -224,6 +224,9 @@ print(json.dumps(res))
   assert.deepEqual(a.studio.pictures, [{ role: 'product', file: 'in-product.jpg', n: 1 }, { role: 'room', file: 'in-room.jpg', n: 2 }, { role: 'product', file: 'in-product-2.jpg', n: 3 }]); // n=4 is unmapped, numbering of the rest is kept
   assert.ok(a.files.includes('el-1.jpg:ref') && a.files.includes('source.mp4:source'));
   assert.equal(a.stats.pictures_unmapped, 1);
+  // a picture of the job could not be saved: the template says so rather than silently compacting the numbers
+  assert.match(a.studio.unusable, /Picture 4 .*could not be saved/);
+  assert.equal(a.stats.unusable, 1);
   assert.equal(a.studio.missing_element, undefined);
   // 2026-12-01: its manifest matches only the first picture (the second hash is wrong), so one is found and one is not: never a stand-in
   const b = out.S02;

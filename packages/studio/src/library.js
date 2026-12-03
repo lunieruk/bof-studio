@@ -151,10 +151,16 @@ export function sendAttach(detail) {
   return true;
 }
 
-/** True when the template can be reopened in Video Studio (Omni model and a source clip). */
+/** True when the template can be reopened in Video Studio (Omni model, a source clip, and its pictures all saved in order). */
 export function canUseInStudio(template) {
   const st = template && template.studio;
-  return Boolean(st && st.model === OMNI_MODEL_ID && typeof st.source === 'string' && st.source);
+  return Boolean(st && st.model === OMNI_MODEL_ID && typeof st.source === 'string' && st.source && !st.unusable);
+}
+
+/** The plain reason a night-shift template cannot be reopened in Studio (sync marked it), or ''. */
+export function studioUnusableReason(template) {
+  const u = template && template.studio && template.studio.unusable;
+  return typeof u === 'string' ? u : '';
 }
 
 /** Detail for the bof:library-attach event of a template ("Use in Studio"). */

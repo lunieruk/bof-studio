@@ -266,8 +266,17 @@ export function omniStateFromTemplateAttach(detail) {
   const clipSrc = typeof studio.source === "string" ? templateFileSrc(t.id, studio.source) : null;
   if (!clipSrc) return fail("no source clip");
 
+  if (typeof studio.unusable === "string" && studio.unusable) return fail(studio.unusable);
+
+  // The prompt counts pictures by number, so the numbers the template recorded (n) are kept; if they do not run 1..k
+  // the template cannot be reopened honestly (compacting them would point @image_N at the wrong picture).
+  const rawPictures = Array.isArray(studio.pictures) ? studio.pictures : [];
+  const gap = pictureGapProblem(rawPictures.map((p) => (p && Number.isInteger(p.n) ? p.n : undefined)));
+  if (gap) return fail(gap);
+  const mixed = rawPictures.some((p) => p && Number.isInteger(p.n)) && rawPictures.some((p) => !(p && Number.isInteger(p.n)));
+  if (mixed) return fail("some of its pictures have no number");
   const pictures = [];
-  for (const p of Array.isArray(studio.pictures) ? studio.pictures : []) {
+  for (const p of rawPictures) {
     const src = p && OMNI_PICTURE_ROLES.includes(p.role) ? templateFileSrc(t.id, p.file) : null;
     if (!src) return fail("a picture in this template cannot be loaded");
     pictures.push({ role: p.role, src, name: p.role === "product" ? "Product" : p.role === "room" ? "Room" : "Picture" });
@@ -286,6 +295,7 @@ export function omniStateFromTemplateAttach(detail) {
   const element = missing ? null : {
     name,
     description: typeof el.description === "string" && el.description.trim() ? el.description.trim() : defaultElementDescription(name),
+    ...(typeof studio.persona === "string" && studio.persona ? { personaId: studio.persona } : {}),
     images: imgs,
   };
   return {
@@ -303,6 +313,59 @@ export function omniStateFromTemplateAttach(detail) {
   };
 }
 
+/**
+ * Plain message when the prompt names a picture or persona that is not there, else null. Every @image_N must be 1..pictureCount;
+ * any other @word must be the persona's element name exactly. The server runs the same rule again (lib/bof/omni.js promptSlotProblem).
+ */
+export function promptSlotProblem(prompt, pictureCount, elementName) {
+  const seen = new Set();
+  for (const m of String(prompt || "").matchAll(/(?<![A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_]*)/g)) {
+    const word = m[1];
+    if (seen.has(word)) continue;
+    seen.add(word);
+    const img = /^image_(\d+)$/.exec(word);
+    if (img) {
+      const n = Number(img[1]);
+      if (n < 1 || n > pictureCount) {
+        return pictureCount === 0
+          ? `The prompt names @${word}, but there are no pictures. Add the picture or take the mention out.`
+          : `The prompt names @${word}, but there ${pictureCount === 1 ? "is only 1 picture" : `are only ${pictureCount} pictures`} (@image_1${pictureCount > 1 ? ` to @image_${pictureCount}` : ""}).`;
+      }
+    } else if (word !== elementName) {
+      return `The prompt names @${word}, but the persona is called @${elementName} and the pictures are @image_N. Fix or remove it.`;
+    }
+  }
+  return null;
+}
+
+/** Change @oldName to @newName in a prompt (whole names only: @ann does not touch @anna). Returns { prompt, changed }. */
+export function renamePersonaMention(prompt, oldName, newName) {
+  const text = String(prompt || "");
+  if (!oldName || !newName || oldName === newName || !ELEMENT_NAME_RE.test(oldName) || !ELEMENT_NAME_RE.test(newName)) return { prompt: text, changed: false };
+  const re = new RegExp(`(?<![A-Za-z0-9_])@${oldName}(?![A-Za-z0-9_])`, "g");
+  const next = text.replace(re, `@${newName}`);
+  return { prompt: next, changed: next !== text };
+}
+
+/** Why Generate must wait while something is still uploading or being sent, or null. Pure so the rule is tested. */
+export function omniBusyReason({ pictureUploading = false, clipUploading = false, sending = false } = {}) {
+  if (sending) return "Sending to kie. Wait for it to answer.";
+  if (clipUploading) return "The clip is still uploading. Wait for it to finish.";
+  if (pictureUploading) return "A picture is still uploading. Wait for it to finish.";
+  return null;
+}
+
+/** Null when picture numbers run 1..k in order (what @image_N in the prompt needs), else a plain reason. */
+export function pictureGapProblem(numbers) {
+  const list = Array.isArray(numbers) ? numbers : [];
+  if (list.length === 0) return null;
+  if (list.every((n) => n === undefined || n === null)) return null; // older template with no numbering: its own order
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] !== i + 1) return `Its pictures are numbered ${list.map((n) => n ?? "?").join(", ")}, not 1 to ${list.length}, so @image_N in the prompt would point at the wrong picture.`;
+  }
+  return null;
+}
+
 /** Plain-English reason the Omni form cannot be sent yet, or null when it can. */
 export function omniProblem(state, prompt) {
   const s = state || emptyOmniState();
@@ -314,13 +377,15 @@ export function omniProblem(state, prompt) {
   if (n < 1 || n > MAX_ELEMENT_IMAGES) return `The persona needs 1 to ${MAX_ELEMENT_IMAGES} pictures.`;
   if (!String(prompt || "").trim()) return "Write a prompt.";
   if ((s.pictures || []).length > MAX_OMNI_PICTURES) return `Use at most ${MAX_OMNI_PICTURES} pictures.`;
-  return null;
+  return promptSlotProblem(prompt, (s.pictures || []).length, s.element.name);
 }
 
 /** The generate payload (see the contract): clip, element, images_list in the exact numbered order. */
-export function buildOmniParams(state, prompt) {
+export function buildOmniParams(state, prompt, { submitId, forceResend } = {}) {
   const s = state || emptyOmniState();
   return {
+    ...(submitId ? { submit_id: submitId } : {}),
+    ...(forceResend === true ? { force_resend: true } : {}),
     model: OMNI_MODEL_ID,
     prompt: String(prompt || "").trim(),
     video_url: s.clip?.src || "",
@@ -347,5 +412,7 @@ export function omniWirePayload(params) {
     aspect_ratio: p.aspect_ratio || "9:16",
   };
   if (p.request_id) out.request_id = p.request_id;
+  if (typeof p.submit_id === "string" && p.submit_id) out.submit_id = p.submit_id;
+  if (p.force_resend === true) out.force_resend = true;
   return out;
 }

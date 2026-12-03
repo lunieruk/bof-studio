@@ -63,16 +63,36 @@ function normalizePredictionResult(submitData, result, outputUrl) {
     };
 }
 
-async function submitAndPoll(endpoint, payload, key, onRequestId, maxAttempts = 60) {
+// plainErrors (Omni only): a refused submit throws the server's own sentence (not "API Request Failed: ..."), with `.code` set when the
+// server named one ('uncertain' = kie may have started it, 'recent_duplicate' = the same video was just sent). A network failure
+// after the request left is also 'uncertain': the server may have received it, and its own record decides on a retry.
+export const OMNI_UNCERTAIN_NOTICE = 'kie may have started this video — check before sending again.';
+
+async function submitAndPoll(endpoint, payload, key, onRequestId, maxAttempts = 60, { plainErrors = false } = {}) {
     const url = `${BASE_URL}/api/v1/${endpoint}`;
-    const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-api-key': key },
-        body: JSON.stringify(payload)
-    });
+    let response;
+    try {
+        response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-api-key': key },
+            body: JSON.stringify(payload)
+        });
+    } catch (e) {
+        if (!plainErrors) throw e;
+        const err = new Error(OMNI_UNCERTAIN_NOTICE);
+        err.code = 'uncertain';
+        throw err;
+    }
     if (!response.ok) {
         const errText = await response.text();
         notifyAuthRequired(response.status, errText);
+        if (plainErrors) {
+            let body = {};
+            try { body = JSON.parse(errText); } catch { /* not JSON */ }
+            const err = new Error(String(body.detail || body.error || `The studio server refused this (${response.status}).`));
+            if (typeof body.code === 'string') err.code = body.code;
+            throw err;
+        }
         throw new Error(`API Request Failed: ${response.status} ${response.statusText} - ${errText.slice(0, 100)}`);
     }
     const submitData = await response.json();
@@ -154,7 +174,7 @@ export async function decomposeLayers(apiKey, params) {
 export async function generateVideo(apiKey, params) {
     if (params.model === OMNI_MODEL_ID) {
         // Night-shift "copy a clip" model: forward the clip, the element and the numbered pictures exactly as sent.
-        return submitAndPoll(OMNI_MODEL_ID, omniWirePayload(params), apiKey, params.onRequestId, 900);
+        return submitAndPoll(OMNI_MODEL_ID, omniWirePayload(params), apiKey, params.onRequestId, 900, { plainErrors: true });
     }
     const modelInfo = getVideoModelById(params.model);
     const endpoint = modelInfo?.endpoint || params.model;

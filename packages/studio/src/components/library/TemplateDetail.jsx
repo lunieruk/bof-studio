@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from 'react';
-import { fetchTemplate, templateFileUrl, verdictTone, canUseInStudio, sendTemplateAttach } from '../../library.js';
+import { fetchTemplate, templateFileUrl, verdictTone, canUseInStudio, studioUnusableReason, sendTemplateAttach } from '../../library.js';
 import { Btn, ErrorBox, Pill, Spinner, useLoad } from './ui.jsx';
 
 function Block({ block }) {
@@ -45,6 +45,11 @@ export default function TemplateDetail({ id, onBack }) {
           <Btn tone="primary" title="Open Video Studio with this video's prompt, her pictures, product, room and the clip it copied" onClick={() => sendTemplateAttach({ id: t.id || id, studio: t.studio })}>Use in Studio</Btn>
         )}
       </div>
+      {studioUnusableReason(t) && (
+        <div className="mb-4 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200" role="status" data-testid="studio-unusable">
+          Not available in Studio: {studioUnusableReason(t)}
+        </div>
+      )}
       <div className="grid md:grid-cols-[minmax(0,320px)_1fr] gap-5">
         <div className="space-y-3">
           {preview ? (

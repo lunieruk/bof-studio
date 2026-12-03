@@ -103,7 +103,7 @@ import usePromptMenu from "./prompt/usePromptMenu.js";
 import PromptWriterBar from "./prompt/PromptWriterBar.jsx";
 import {
   ATTACH_EVENT, validateAttachDetail, placeFace, placeRoom, appendPicture, personaPicturePath,
-  OMNI_MODEL_ID, emptyOmniState, omniStateFromTemplateAttach, omniProblem, buildOmniParams,
+  OMNI_MODEL_ID, emptyOmniState, omniStateFromTemplateAttach, omniProblem, buildOmniParams, omniBusyReason,
 } from "../libraryAttach.js";
 import OmniCopyPanel from "./OmniCopyPanel.jsx";
 import en from "../messages/en/videoStudio.json";
@@ -917,6 +917,12 @@ export default function VideoStudio({
   // ── Kling 3.0 Omni "copy a clip": source clip, persona element, numbered pictures (OmniCopyPanel) ──
   const [omni, setOmni] = useState(emptyOmniState);
   const [omniNotice, setOmniNotice] = useState("");
+  // Uploads live here (not in the panel) so Generate can wait for them; sending guards a double click before React re-renders.
+  const [omniPictureBusy, setOmniPictureBusy] = useState(false);
+  const [omniClipProgress, setOmniClipProgress] = useState(null);
+  const [omniNeedsConfirm, setOmniNeedsConfirm] = useState(false); // kie may already have this video: offer "Send anyway"
+  const [omniSendAnyway, setOmniSendAnyway] = useState(false);
+  const omniSendingRef = useRef(false);
 
   // ── refs ──
   const containerRef = useRef(null);
@@ -1697,7 +1703,7 @@ export default function VideoStudio({
   templateAttachRef.current = (detail) => {
     const mapped = omniStateFromTemplateAttach(detail);
     if (!mapped.ok) {
-      toast.error(`Could not open this template in Studio: ${mapped.reason}.`);
+      toast.error(`Could not open this template in Studio: ${String(mapped.reason).replace(/\.$/, "")}.`);
       return;
     }
     const variant = videoModelCatalog.variantById.get(OMNI_MODEL_ID);
@@ -1710,6 +1716,8 @@ export default function VideoStudio({
     setPrompt(mapped.prompt);
     setOmni(mapped.state);
     setOmniNotice(mapped.notice);
+    setOmniNeedsConfirm(false);
+    setOmniSendAnyway(false);
     setShowCanvas(false);
   };
   useEffect(() => {
@@ -2284,16 +2292,26 @@ export default function VideoStudio({
     }
     if (selectedModel === OMNI_MODEL_ID) {
       // Omni has its own slots and payload; nothing below (reference pictures, aspect ratio, duration) applies.
+      const busy = omniBusyReason({ pictureUploading: omniPictureBusy, clipUploading: omniClipProgress !== null, sending: omniSendingRef.current });
+      if (busy) {
+        toast.error(busy);
+        return;
+      }
       const blocked = omniProblem(omni, prompt);
       if (blocked) {
         toast.error(blocked);
         return;
       }
+      omniSendingRef.current = true;
       onGenerationStart?.();
       setGenerating(true);
       setGenerateError(null);
+      setOmniNeedsConfirm(false);
+      // One id per click: if this request is repeated (double click, retry, flaky network) the server answers with the same job and pays once.
+      const submitId = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(16).padStart(8, "0").slice(-8)}-0000-4000-8000-${Math.random().toString(16).slice(2).padEnd(12, "0").slice(0, 12)}`;
       try {
-        const res = await generateVideo(apiKey, buildOmniParams(omni, prompt));
+        const res = await generateVideo(apiKey, buildOmniParams(omni, prompt, { submitId, forceResend: omniSendAnyway }));
+        setOmniSendAnyway(false);
         if (!res?.url) throw new Error(copy.errors.noVideoUrlReturned);
         const entry = {
           id: res.request_id || res.id || Date.now().toString(),
@@ -2309,10 +2327,16 @@ export default function VideoStudio({
           onGenerationComplete({ url: res.url, model: OMNI_MODEL_ID, prompt: prompt.trim(), type: "video" });
       } catch (e) {
         console.error("[VideoStudio]", e);
+        if (e?.code === "uncertain" || e?.code === "recent_duplicate") {
+          // kie may already be making this video: say so on the panel and make "Send anyway" an explicit choice.
+          setOmniNeedsConfirm(true);
+          setOmniNotice(e.message);
+        }
         const errMsg = formatErrorMessage(e, copy.errors.videoGenerationFailed);
         if (onGenerationError) onGenerationError(errMsg);
         else toast.error(errMsg);
       } finally {
+        omniSendingRef.current = false;
         setGenerating(false);
         onGenerationEnd?.();
       }
@@ -2585,6 +2609,9 @@ export default function VideoStudio({
     selectedVeoSource,
     veoContinuation,
     mediaUploading,
+    omniPictureBusy,
+    omniClipProgress,
+    omniSendAnyway,
     getCurrentModel,
     addToLocalHistory,
     showVideoInCanvas,
@@ -2922,6 +2949,14 @@ export default function VideoStudio({
                 setNotice={setOmniNotice}
                 disabled={generating}
                 prompt={prompt}
+                setPrompt={setPrompt}
+                pictureBusy={omniPictureBusy}
+                setPictureBusy={setOmniPictureBusy}
+                clipProgress={omniClipProgress}
+                setClipProgress={setOmniClipProgress}
+                needsConfirm={omniNeedsConfirm}
+                sendAnyway={omniSendAnyway}
+                setSendAnyway={setOmniSendAnyway}
               />
             </div>
           )}
@@ -3661,7 +3696,7 @@ export default function VideoStudio({
             {/* Generate button */}
             <PromptAction
               onClick={handleGenerate}
-              disabled={generating || writingPrompt || mediaUploading || (selectedTool?.group === "continueGenerated" && !hasContinuationSource) || (selectedVeoTool && !selectedVeoSource)}
+              disabled={generating || writingPrompt || mediaUploading || (selectedModel === OMNI_MODEL_ID && Boolean(omniBusyReason({ pictureUploading: omniPictureBusy, clipUploading: omniClipProgress !== null }))) || (selectedTool?.group === "continueGenerated" && !hasContinuationSource) || (selectedVeoTool && !selectedVeoSource)}
             >
               {generating ? (
                 <>

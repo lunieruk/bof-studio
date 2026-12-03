@@ -11,7 +11,9 @@ export const dynamic = 'force-dynamic';
 function fail(err) {
     const status = err instanceof ProviderError ? err.status : 500;
     // `detail` is what the studio UI shows the user.
-    return NextResponse.json({ detail: err.message, error: err.message }, { status });
+    // `code` is passed on only for the two Omni answers the page acts on ("kie may have started it", "same video just sent").
+    const code = err instanceof ProviderError && (err.code === 'uncertain' || err.code === 'recent_duplicate') ? { code: err.code } : {};
+    return NextResponse.json({ detail: err.message, error: err.message, ...code }, { status });
 }
 
 async function pathOf(params) {

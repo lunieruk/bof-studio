@@ -1,5 +1,5 @@
 import { jsonResponse } from '../../../../lib/bof/library/http.js';
-import { guardPost } from '../../../../lib/bof/request-guard.js';
+import { guardPost, requireSameOrigin } from '../../../../lib/bof/request-guard.js';
 import { saveClip } from '../../../../lib/bof/clips.js';
 import { MEDIA_DIR, ProviderError } from '../../../../lib/bof/providers.js';
 
@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic';
 
 function fail(err) {
     if (err instanceof ProviderError) {
-        const code = err.status === 413 ? 'too_big' : err.status === 415 ? 'unsupported_type' : err.status === 507 ? 'no_space' : 'bad_request';
+        const code = err.status === 413 ? 'too_big' : err.status === 415 ? 'unsupported_type' : err.status === 507 ? 'no_space' : err.status === 429 ? 'busy' : 'bad_request';
         return jsonResponse({ error: { code, message: err.message }, detail: err.message }, err.status);
     }
     console.warn(`[clips] unexpected error (${err?.code || err?.name || 'error'})`);
@@ -21,6 +21,8 @@ function fail(err) {
 export async function POST(request) {
     const blocked = guardPost(request.headers);
     if (blocked) return jsonResponse({ error: { code: 'cross_site', message: blocked.detail }, detail: blocked.detail }, blocked.status);
+    const origin = requireSameOrigin(request.headers);
+    if (origin) return jsonResponse({ error: { code: 'cross_site', message: origin.detail }, detail: origin.detail }, origin.status);
     try {
         const len = Number(request.headers.get('content-length'));
         const out = await saveClip(request.body, { contentType: request.headers.get('content-type'), contentLength: Number.isFinite(len) && request.headers.has('content-length') ? len : undefined }, { mediaDir: MEDIA_DIR });
