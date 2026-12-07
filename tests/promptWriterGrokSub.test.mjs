@@ -3,20 +3,26 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import {
   readDenyRules, parseStream, grokSubEnv, grokSubArgs, servedModel, callGrokSub, resetGrokSubState,
-  grokSubSignedOut, grokSubUnavailableReason,
+  grokSubSignedOut, grokSubUnavailableReason, sealedHomeProblem, loginSecrets,
 } from '../lib/bof/prompt-writer/adapters/grokSub.js';
 
-const LOGIN = JSON.stringify({ 'https://auth.x.ai::id': { key: 'k'.repeat(40), refresh_token: 'r'.repeat(40), email: 'x@y.z' } });
+const LOGIN = JSON.stringify({ 'https://auth.x.ai::id': { key: 'k'.repeat(40), refresh_token: 'r'.repeat(40), email: 'x@y.z', oidc_issuer: 'https://auth.x.ai/a-long-issuer-path' } });
+const SEALED = ['auth.json', 'config.toml', 'sessions', 'installed-plugins', 'bundled', 'logs'];
 
 function fakeFs(files = {}) {
   const written = {};
   const removed = [];
+  const dirs = { '/home/haris/.bof-grok': SEALED, '/home/haris/.bof-grok/installed-plugins': ['registry.lock'], ...(files.dirs || {}) };
   return {
     written,
     removed,
     readFile: async (p) => {
-      if (p.endsWith('/.grok/auth.json') && files.login !== undefined) return files.login;
-      if (p.endsWith('/.grok/config.toml') && files.config !== undefined) return files.config;
+      if (p === '/home/haris/.bof-grok/auth.json' && files.login !== undefined) return files.login;
+      if (p === '/home/haris/.bof-grok/config.toml' && files.config !== undefined) return files.config;
+      throw new Error('ENOENT');
+    },
+    readdir: async (p) => {
+      if (dirs[p]) return dirs[p];
       throw new Error('ENOENT');
     },
     mkdir: async () => {},
@@ -80,12 +86,13 @@ test('args: read_file only, no web, no memory, no subagents, no self-update, eve
   assert.equal(a.filter((x) => x === '--deny').length, readDenyRules('/tmp/bofgrok-u1').length + 1);
   assert.equal(a[a.indexOf('--permission-mode') + 1], 'dontAsk');
   assert.ok(a.includes('MCPTool(*)'));
+  assert.equal(a[a.indexOf('--disallowed-tools') + 1], 'search_tool,use_tool');
 });
 
 test('child env: no API key, no GROK_/XAI_ variables, HOME kept for the login', () => {
   const e = grokSubEnv(env);
   assert.equal(e.XAI_API_KEY, undefined);
-  assert.equal(e.GROK_HOME, undefined);
+  assert.equal(e.GROK_HOME, '/home/haris/.bof-grok'); // the sealed folder, never the caller's GROK_HOME
   assert.equal(e.HOME, '/home/haris');
   // Claude Code / Cursor setups are never loaded, whatever the server's environment says.
   assert.equal(grokSubEnv({ ...env, GROK_CLAUDE_RULES_ENABLED: 'true' }).GROK_CLAUDE_RULES_ENABLED, 'false');
@@ -128,16 +135,37 @@ test('a good run: answer text, cached input counted, pictures written into the f
   assert.equal(seen.opts.env.XAI_API_KEY, undefined);
   assert.ok(fs.written['/tmp/bofgrok-u1/picture-1.png']);
   assert.ok(fs.written['/tmp/bofgrok-u1/TASK.md'].includes('picture-1.png'));
-  assert.deepEqual(fs.removed, ['/tmp/bofgrok-u1', '/home/haris/.grok/sessions/%2Ftmp%2Fbofgrok-u1']);
+  assert.deepEqual(fs.removed, ['/tmp/bofgrok-u1', '/home/haris/.bof-grok/sessions/%2Ftmp%2Fbofgrok-u1']);
+  assert.equal(seen.opts.env.GROK_HOME, '/home/haris/.bof-grok');
 });
 
-test('a config that names an API key or auth command stops the writer (it would bill elsewhere)', async () => {
+test('sealed settings folder: any config line Grok did not write itself stops the writer, in any TOML spelling', async () => {
   resetGrokSubState();
-  const fs = fakeFs({ login: LOGIN, config: '[model.grok-4.7]\napi_key = "x"\n' });
-  assert.match(await grokSubUnavailableReason(env, { fs, binExists: () => true }), /bill writes elsewhere/);
-  let spawned = false;
-  await assert.rejects(callGrokSub(req, deps(() => { spawned = true; }, fs)), (e) => e.code === 'writer_unavailable');
-  assert.equal(spawned, false);
+  const own = '[marketplace]\ndefault_skills_installs_purged = true\nofficial_marketplace_auto_installed = true\n\n[[marketplace.sources]]\nname = "xAI Official"\ngit = "https://github.com/xai-org/plugin-marketplace.git"\n';
+  assert.equal(await sealedHomeProblem(env, fakeFs({ config: own })), null);
+  for (const bad of [
+    '[model.grok-4.7]\napi_key = "x"', '[model.grok-4.7]\n"api_key" = "x"', 'model."grok-4.7".api_key = "x"',
+    '[mcp_servers.web]\nurl = "https://x"', '[paths]\nextra_rule_dirs = ["/srv"]', '[auth]\nauth_provider_command = "x"',
+  ]) {
+    const fs = fakeFs({ login: LOGIN, config: `${own}${bad}\n` });
+    assert.match(await grokSubUnavailableReason(env, { fs, binExists: () => true }), /config\.toml/, bad);
+    let spawned = false;
+    await assert.rejects(callGrokSub(req, deps(() => { spawned = true; }, fs)), (e) => e.code === 'writer_unavailable');
+    assert.equal(spawned, false, bad);
+  }
+});
+
+test('sealed settings folder: rules, skills, plugins, a missing folder, /etc/grok or ~/.agents stop the writer', async () => {
+  assert.match(await sealedHomeProblem(env, fakeFs({ dirs: { '/home/haris/.bof-grok': [...SEALED, 'rules'] } })), /unexpected entries \(rules\)/);
+  assert.match(await sealedHomeProblem(env, fakeFs({ dirs: { '/home/haris/.bof-grok/installed-plugins': ['registry.lock', 'web-fetch'] } })), /plugin/);
+  assert.match(await sealedHomeProblem(env, fakeFs({ dirs: { '/etc/grok': ['managed_config.toml'] } })), /\/etc\/grok/);
+  assert.match(await sealedHomeProblem(env, fakeFs({ dirs: { '/home/haris/.agents': ['skills'] } })), /\.agents/);
+  assert.match(await sealedHomeProblem({ ...env, BOF_GROK_SUB_HOME: '/nowhere' }, fakeFs({})), /missing/);
+});
+
+test('login echo check uses credential values only, not the issuer URL', async () => {
+  const secrets = await loginSecrets(env, fakeFs({ login: LOGIN }));
+  assert.deepEqual(secrets.sort(), ['k'.repeat(40), 'r'.repeat(40)]);
 });
 
 test('an answer that echoes the login is refused', async () => {
