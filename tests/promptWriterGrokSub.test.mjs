@@ -19,11 +19,16 @@ function fakeFs(files = {}) {
     readFile: async (p) => {
       if (p === '/home/haris/.bof-grok/auth.json' && files.login !== undefined) return files.login;
       if (p === '/home/haris/.bof-grok/config.toml' && files.config !== undefined) return files.config;
-      throw new Error('ENOENT');
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     },
     readdir: async (p) => {
       if (dirs[p]) return dirs[p];
-      throw new Error('ENOENT');
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    },
+    lstat: async (p) => {
+      if (files.denied?.includes(p)) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      if (dirs[p]) return {};
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     },
     mkdir: async () => {},
     writeFile: async (p, d) => {
@@ -161,6 +166,8 @@ test('sealed settings folder: rules, skills, plugins, a missing folder, /etc/gro
   assert.match(await sealedHomeProblem(env, fakeFs({ dirs: { '/etc/grok': ['managed_config.toml'] } })), /\/etc\/grok/);
   assert.match(await sealedHomeProblem(env, fakeFs({ dirs: { '/home/haris/.agents': ['skills'] } })), /\.agents/);
   assert.match(await sealedHomeProblem({ ...env, BOF_GROK_SUB_HOME: '/nowhere' }, fakeFs({})), /missing/);
+  // A folder we may not look into is not "absent": Grok may still read a file inside it.
+  assert.match(await sealedHomeProblem(env, fakeFs({ denied: ['/etc/grok'] })), /\/etc\/grok could not be checked/);
 });
 
 test('login echo check uses credential values only, not the issuer URL', async () => {
