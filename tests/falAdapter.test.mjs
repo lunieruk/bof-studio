@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createFal, toModel, buildFalInput, schemaToParams, parseFalInclude, outputUrls, samplePriceInput, DEFAULT_FAL_MODELS, FAL_QUEUE } from '../lib/bof/fal.js';
+import { createFal, toModel, buildFalInput, schemaToParams, parseFalInclude, outputUrls, samplePriceInput, queueUrls, DEFAULT_FAL_MODELS, FAL_QUEUE } from '../lib/bof/fal.js';
 import { normaliseFal, falName, falMaker } from '../lib/bof/catalogue/fal.js';
 import { mergeCatalogue } from '../lib/bof/catalogue/merge.js';
 import { entryToModels } from '../packages/studio/src/catalogueAdapter.js';
@@ -45,11 +45,13 @@ test('image-to-video: first picture -> image_url, second -> end_image_url, a thi
   assert.throws(() => buildFalInput(m, { prompt: 'p', duration: 5 }), (e) => e.status === 400 && /needs a image file \(image_url\)/.test(e.message));
 });
 
-test('reference-to-video: pictures, videos and sound go to their own list fields', () => {
-  const input = buildFalInput(model(REF), { prompt: 'p', images_list: ['https://x/a.png'], videos_list: ['https://x/v.mp4'], audio_url: 'https://x/s.mp3', duration: 5 });
-  assert.deepEqual(input.image_urls, ['https://x/a.png']);
-  assert.deepEqual(input.video_urls, ['https://x/v.mp4']);
-  assert.deepEqual(input.audio_urls, ['https://x/s.mp3']);
+test('reference-to-video: pictures go to the reference list; video and sound are not offered (fal cannot price them first)', () => {
+  const m = model(REF);
+  const input = buildFalInput(m, { prompt: 'p', images_list: ['https://x/a.png', 'https://x/b.png'], duration: 5 });
+  assert.deepEqual(input.image_urls, ['https://x/a.png', 'https://x/b.png']);
+  const params = schemaToParams(m);
+  assert.equal('videos' in params || 'video' in params || 'audios' in params || 'audio' in params, false);
+  assert.throws(() => buildFalInput(m, { prompt: 'p', videos_list: ['https://x/v.mp4'], duration: 5 }), (e) => e.status === 400 && /takes 0 video files/.test(e.message));
 });
 
 test('Kling 4.0 image-to-video: start_image_url, integer duration 3-30, nullable fields unwrapped', () => {
@@ -64,10 +66,23 @@ test('Kling 4.0 image-to-video: start_image_url, integer duration 3-30, nullable
   assert.equal(params.images.required, true);
 });
 
-test('Kling O3 reference: nullable image list becomes the picture list', () => {
+test('Kling O3 reference: every picture is a reference, none becomes the first or last frame', () => {
   const input = buildFalInput(model(O3_REF), { prompt: 'p', images_list: ['https://x/a.png', 'https://x/b.png'], duration: 5, aspect_ratio: '9:16' });
-  assert.equal(input.start_image_url, 'https://x/a.png');
-  assert.deepEqual(input.image_urls, ['https://x/b.png']);
+  assert.deepEqual(input.image_urls, ['https://x/a.png', 'https://x/b.png']);
+  assert.equal('start_image_url' in input || 'end_image_url' in input, false);
+});
+
+test('Kling 4.0 takes a prompt or a multi-shot prompt; the studio only sends a prompt, so it is required', () => {
+  assert.throws(() => buildFalInput(model(KLING_I2V), { images_list: ['https://x/a.png'], duration: 5 }), (e) => e.status === 400 && /prompt is required/.test(e.message));
+});
+
+test('status and result addresses: fal\'s own (main or backup host) are used, anything else is rebuilt from the request id', () => {
+  const ok = { id: 'r1', modelId: 'bytedance/seedance-2.0/fast/text-to-video', statusUrl: 'https://queue.falrun.com/bytedance/seedance-2.0/requests/r1/status', responseUrl: 'https://queue.falrun.com/bytedance/seedance-2.0/requests/r1' };
+  assert.deepEqual(queueUrls(ok), { statusUrl: ok.statusUrl, responseUrl: ok.responseUrl });
+  assert.deepEqual(queueUrls({ ...ok, statusUrl: 'https://evil.example/s', responseUrl: undefined }), {
+    statusUrl: `${FAL_QUEUE}/bytedance/seedance-2.0/requests/r1/status`, responseUrl: `${FAL_QUEUE}/bytedance/seedance-2.0/requests/r1`,
+  });
+  assert.throws(() => queueUrls({ id: 'r1', statusUrl: 'https://evil.example/s' }), /address is missing/);
 });
 
 test('include list: default list, env override keeps only well-formed ids', () => {
@@ -148,6 +163,7 @@ test('nothing is queued when fal cannot price the run, the price is missing, or 
     [{ items: [{ status: 'partial', cost_subtotal: '0.10' }] }, /cannot price this run in advance/],
     [{ items: [{ status: 'complete', cost_subtotal: null }] }, /no usable price/],
     [{ items: [{ status: 'complete', cost_subtotal: '3.50' }] }, /\$3\.50 is over the \$3 cap/],
+    [{ items: [{ status: 'complete', cost_subtotal: '2.90' }] }, /\$2\.90 is over the \$3 cap.*5% is kept spare/],
     [{}, /cannot price/],
   ];
   for (const [body, re] of cases) {
@@ -176,9 +192,9 @@ test('status: running, done (video link), failed with fal\'s error; never calls 
   assert.deepEqual(await fal.status(task), { state: 'failed', error: 'fal: bad image' });
   const f = fakeFal();
   fal = createFal({ env: env(), fetch: f.fetch });
-  const out = await fal.status({ ...task, statusUrl: 'https://evil.example/status' });
-  assert.equal(out.state, 'failed');
-  assert.equal(f.calls.length, 0);
+  const out = await fal.status({ ...task, modelId: 'o/a/x', statusUrl: 'https://evil.example/status' });
+  assert.equal(out.state, 'done');
+  assert.ok(f.calls.every((c) => c.url.startsWith(`${FAL_QUEUE}/o/a/requests/req-1`)), 'only fal\'s queue host was called');
 });
 
 test('the key never appears in an error, and a missing key is a plain 500', async () => {
