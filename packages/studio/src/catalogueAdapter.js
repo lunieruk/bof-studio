@@ -22,7 +22,7 @@ function inputsFor(entry) {
     const max = p.duration.max ?? Math.max(min, 10);
     inputs.duration = { type: 'int', title: 'Duration', name: 'duration', minValue: min, maxValue: Math.min(max, min + 30), step: 1, default: Math.min(Math.max(5, min), max) };
   }
-  if (p.generate_audio) inputs.generate_audio = { type: 'boolean', title: 'Generate Audio', name: 'generate_audio', default: true };
+  if (p.generate_audio) inputs.generate_audio = { type: 'boolean', title: 'Generate Audio', name: 'generate_audio', default: typeof p.generate_audio.default === 'boolean' ? p.generate_audio.default : true };
   if (p.images) inputs.images_list = { type: 'array', title: 'Reference images', name: 'images_list', field: 'image', maxItems: Number(p.images.max) || 1, items: { type: 'string' } };
   if (p.videos || p.video) inputs.videos_list = { type: 'array', title: 'Video', name: 'videos_list', field: 'video', maxItems: Number(p.videos?.max || p.video?.max) || 1, items: { type: 'string' } };
   return inputs;

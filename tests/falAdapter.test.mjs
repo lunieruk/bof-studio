@@ -163,7 +163,7 @@ test('nothing is queued when fal cannot price the run, the price is missing, or 
     [{ items: [{ status: 'partial', cost_subtotal: '0.10' }] }, /cannot price this run in advance/],
     [{ items: [{ status: 'complete', cost_subtotal: null }] }, /no usable price/],
     [{ items: [{ status: 'complete', cost_subtotal: '3.50' }] }, /\$3\.50 is over the \$3 cap/],
-    [{ items: [{ status: 'complete', cost_subtotal: '2.90' }] }, /\$2\.90 is over the \$3 cap.*5% is kept spare/],
+    [{ items: [{ status: 'complete', cost_subtotal: '2.90' }] }, /\$2\.90 is over the \$3 cap.*10% is kept spare/],
     [{}, /cannot price/],
   ];
   for (const [body, re] of cases) {
@@ -236,10 +236,20 @@ test('the studio turns a fal row into a model it can run: duration slider, 9:16 
   assert.ok(i2v.inputs.images_list.maxItems >= 1);
 });
 
-test('sample price run: 5 s (or the shortest allowed), lowest resolution, no sound, fal example picture for a required image', () => {
-  assert.deepEqual(samplePriceInput(model(T2V)), { input: { prompt: 'price check', duration: '5', resolution: '480p', aspect_ratio: '9:16', generate_audio: false }, seconds: 5 });
+test('sample price run: 5 s (or the shortest allowed), lowest resolution, the model\'s own sound default, fal example picture for a required image', () => {
+  assert.deepEqual(samplePriceInput(model(T2V)), { input: { prompt: 'price check', duration: '5', resolution: '480p', aspect_ratio: '9:16', generate_audio: true }, seconds: 5 });
+  assert.equal(samplePriceInput(model(O3_REF)).input.generate_audio, false);
   const k = samplePriceInput(model(KLING_I2V));
   assert.equal(k.input.resolution, '720p');
   assert.match(k.input.start_image_url, /^https:\/\/storage\.googleapis\.com\/falserverless\//);
   assert.equal(DEFAULT_FAL_MODELS.includes('bytedance/seedance-2.5/image-to-video'), false);
+});
+
+test('studio controls follow the model: Kling O3 sound starts off, Seedance on; start+end frame models take 2 pictures', () => {
+  const rows = normaliseFal(raw.map(toModel));
+  const ui = (id) => entryToModels(rows.find((r) => r.key === `fal:${id}`))[0].model.inputs;
+  assert.equal(ui(O3_REF).generate_audio.default, false);
+  assert.equal(ui(T2V).generate_audio.default, true);
+  assert.equal(ui(I2V).images_list.maxItems, 2);
+  assert.equal(ui(KLING_I2V).images_list.maxItems, 2);
 });

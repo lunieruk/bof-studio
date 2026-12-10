@@ -55,3 +55,9 @@ test('a fal run is recorded on disk with its fal request id, then saved by the s
   assert.equal(again.status, 'completed');
   assert.equal(again.url, `/api/media/${out.request_id}-0.mp4`);
 });
+
+test('a run fal refuses before any spend leaves no job record behind', async () => {
+  const before = readdirSync(path.join(media, 'jobs')).length;
+  await assert.rejects(submit(`fal:${T2V}`, { prompt: 'a cup', duration: 99 }), /not offered/);
+  assert.equal(readdirSync(path.join(media, 'jobs')).length, before);
+});
