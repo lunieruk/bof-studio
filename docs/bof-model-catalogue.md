@@ -29,6 +29,13 @@ Every row has the same shape (`key, name, maker, route, routeLabel, label, kind,
 
 **Cross-site guard.** Every POST to `/api/api/v1/...` (generation, upload, poll) is refused with 403 when the browser says it came from another site (`Sec-Fetch-Site` other than `same-origin` or `none`), using the same `isCrossSite` check as the catalogue and star routes. Generation POSTs must also be `application/json` (415 otherwise). The studio's own `fetch` is same-origin and sends JSON, so it is unaffected. Code: `lib/bof/request-guard.js`.
 
+## fal.ai (added 10 Dec 2026)
+
+- **Route.** `fal:<endpoint_id>` (lib/bof/fal.js, lib/bof/catalogue/fal.js). Listed only when `FAL_KEY` is in the server env. The list is `DEFAULT_FAL_MODELS` (Seedance 2.0 Fast, Seedance 2.5 reference / Flash, Kling 4.0 / Flash, Kling 3.0 Standard / Pro, Kling O3 reference); `BOF_FAL_INCLUDE` (comma-separated endpoint ids) overrides it.
+- **Price.** Every run is priced first by fal's own estimate (`POST /v1/models/pricing/estimate`) with the exact body; it runs only if the estimate is complete and estimate x 1.1 fits under the per-generation cap. Left out because fal cannot price them in advance: Veo 3.1, Seedance 2.5 image-to-video, and any video or sound input. The picker's "from $x/s" is the estimate of each model's cheapest ordinary 5 s run.
+- **Paid runs are never lost.** A record is written to `MEDIA_DIR/jobs` before spending and updated with fal's request id after; the 5-minute sweep (started at server boot by `instrumentation.js`) saves finished fal renders even if the page closed. fal keeps results about 1 hour.
+- **Proven** (10 Dec 2026, bof-01, through the Studio page): Seedance 2.0 Fast text to video, 5 s 480p 9:16, estimate $0.5671 = billed $0.5671; file saved and shown in history.
+
 ## Codex images
 
 `codex exec --json -s workspace-write --skip-git-repo-check <prompt> -i <refs...>` in a fresh temp folder, stdin from /dev/null, no permission-skipping flag, started detached in its own process group.
