@@ -123,7 +123,7 @@ export function alsoOnText(e) {
 
 // ---------------- Codex in the browser, retry timing, and restoring a saved pick ----------------
 
-export const CATALOGUE_KEY_RE = /^(vidlab|wavespeed|codex):/;
+export const CATALOGUE_KEY_RE = /^(vidlab|wavespeed|fal|codex):/;
 export const CODEX_KEY = 'codex:gpt-image';
 export const POLL_INTERVAL_MS = 2000;
 export const DEFAULT_POLL_ATTEMPTS = 60; // about 2 minutes

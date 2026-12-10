@@ -8,7 +8,7 @@ import { groupForPicker, priceLabel, alsoOnText, catalogueCacheUsable, classifyC
 // from /api/bof/catalogue (server merges VidLab, WaveSpeed and Codex). If that call fails the
 // studios keep using their old static list (see useModelCatalogue).
 
-const ROUTES = [["all", "All routes"], ["vidlab", "VidLab"], ["wavespeed", "WaveSpeed"], ["codex", "Codex"]];
+const ROUTES = [["all", "All routes"], ["vidlab", "VidLab"], ["wavespeed", "WaveSpeed"], ["fal", "fal.ai"], ["codex", "Codex"]];
 const MODES = [["all", "Any"], ["text", "Text-to"], ["image", "Image-to"], ["reference", "Reference"], ["motion", "Motion"]];
 
 // priceLabel and alsoOnText live in catalogueAdapter.js (pure, unit-tested).
@@ -112,7 +112,7 @@ function Detail({ e }) {
       <div className="text-[11px] text-white/60 leading-snug">{e.description}</div>
       <div className="text-[11px] text-white/80">
         <span className="text-white/40">Price </span>{priceLabel(e) || "unknown"}{e.priceUnit === "per image" && e.priceFrom ? " per image" : ""}
-        {e.route === "wavespeed" && <div className="text-[10px] text-white/40">Price checked before each run</div>}
+        {(e.route === "wavespeed" || e.route === "fal") && <div className="text-[10px] text-white/40">Price checked before each run</div>}
       </div>
       {e.alsoOn?.length > 0 && (
         <div className="text-[10px] text-white/40">Also on {alsoOnText(e)}</div>

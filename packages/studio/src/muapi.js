@@ -247,7 +247,7 @@ export async function processV2V(apiKey, params) {
     if (modelInfo?.hasPrompt && params.prompt) {
         payload.prompt = params.prompt;
     }
-    if (getGroupedVideoConfiguration(modelInfo?.id) || modelInfo?.provider === 'catalogue' || /^(vidlab|wavespeed):/.test(String(endpoint))) {
+    if (getGroupedVideoConfiguration(modelInfo?.id) || modelInfo?.provider === 'catalogue' || /^(vidlab|wavespeed|fal):/.test(String(endpoint))) {
         for (const field of ['duration', 'aspect_ratio', 'resolution', 'quality']) {
             if (modelInfo.inputs?.[field] && params[field] !== undefined) {
                 payload[field] = params[field];

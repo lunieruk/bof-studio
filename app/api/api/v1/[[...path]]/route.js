@@ -49,8 +49,8 @@ export async function POST(request, { params }) {
             }
             return NextResponse.json({ url: await upload(file) });
         }
-        // Catalogue keys (wavespeed:vendor/model) legitimately contain a slash.
-        if (path.includes('/') && !/^(vidlab|wavespeed|codex):/.test(path)) {
+        // Catalogue keys (wavespeed:vendor/model, fal:owner/app/path) legitimately contain a slash.
+        if (path.includes('/') && !/^(vidlab|wavespeed|fal|codex):/.test(path)) {
             return NextResponse.json({ detail: `Not available in BOF Studio: ${path}` }, { status: 404 });
         }
         // A generation: it must be sent as JSON (the studio always does).
